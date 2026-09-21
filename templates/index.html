@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SnapSecure</title>
+    <style>
+        :root {
+            --bg: #06080d;
+            --panel: rgba(13, 17, 25, 0.86);
+            --panel-strong: rgba(8, 11, 18, 0.96);
+            --border: rgba(117, 138, 175, 0.2);
+            --text: #eff4ff;
+            --muted: #95a2bf;
+            --accent: #69f0c7;
+            --shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+            color: var(--text);
+            background:
+                radial-gradient(circle at top left, rgba(107, 168, 255, 0.16), transparent 28%),
+                radial-gradient(circle at top right, rgba(105, 240, 199, 0.12), transparent 24%),
+                radial-gradient(circle at bottom center, rgba(255, 102, 143, 0.08), transparent 26%),
+                linear-gradient(180deg, #04060a 0%, #06080d 45%, #03050a 100%);
+        }
+
+        body::before {
+            content: "";
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            background-image:
+                linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+            background-size: 48px 48px;
+            mask-image: radial-gradient(circle at center, black, transparent 82%);
+        }
+
+        .page {
+            width: min(1180px, calc(100% - 32px));
+            margin: 0 auto;
+            padding: 32px 0 56px;
+        }
+
+        .hero {
+            position: relative;
+            overflow: hidden;
+            display: grid;
+            grid-template-columns: 1.15fr 0.85fr;
+            gap: 24px;
+            padding: 28px;
+            border: 1px solid var(--border);
+            border-radius: 28px;
+            background: linear-gradient(145deg, rgba(12, 16, 24, 0.92), rgba(6, 9, 15, 0.84));
+            box-shadow: var(--shadow);
+            backdrop-filter: blur(14px);
+        }
+
+        .hero::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background:
+                linear-gradient(120deg, transparent 0%, rgba(255, 255, 255, 0.03) 38%, transparent 58%),
+                radial-gradient(circle at 75% 20%, rgba(105, 240, 199, 0.14), transparent 32%);
+            pointer-events: none;
+        }
+
+        .hero-copy,
+        .upload-card {
+            position: relative;
+            z-index: 1;
+        }
+
+        .eyebrow {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 14px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            color: var(--muted);
+            font-size: 13px;
+            letter-spacing: 0.16em;
+            text-transform: uppercase;
+        }
+
+        .dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: var(--accent);
+            box-shadow: 0 0 18px rgba(105, 240, 199, 0.85);
+        }
+
+        h1 {
+            margin: 18px 0 14px;
+            font-size: clamp(2.7rem, 6vw, 5.2rem);
+            line-height: 0.94;
+            letter-spacing: -0.04em;
+        }
+
+        .lead {
+            max-width: 690px;
+            margin: 0;
+            color: var(--muted);
+            font-size: 1.02rem;
+            line-height: 1.7;
+        }
+
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 14px;
+            margin-top: 28px;
+        }
+
+        .metric {
+            padding: 18px;
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            border-radius: 20px;
+            background: rgba(255, 255, 255, 0.03);
+        }
+
+        .metric strong {
+            display: block;
+            font-size: 1.35rem;
+            margin-bottom: 6px;
+            color: var(--text);
+        }
+
+        .metric span {
+            color: var(--muted);
+            font-size: 0.92rem;
+            line-height: 1.55;
+        }
+
+        .upload-card {
+            padding: 22px;
+            border-radius: 24px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: var(--panel-strong);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+        }
+
+        .upload-card h2 {
+            margin: 0 0 10px;
+            font-size: 1.25rem;
+            letter-spacing: -0.02em;
+        }
+
+        .upload-card p {
+            margin: 0 0 18px;
+            color: var(--muted);
+            line-height: 1.6;
+        }
+
+        .file-zone {
+            display: block;
+            margin-bottom: 16px;
+            padding: 18px 18px 16px;
+            border: 1px dashed rgba(107, 168, 255, 0.35);
+            border-radius: 22px;
+            background:
+                linear-gradient(180deg, rgba(9, 13, 20, 0.92), rgba(11, 16, 27, 0.8)),
+                rgba(255, 255, 255, 0.02);
+            transition: border-color 0.2s ease, transform 0.2s ease;
+        }
+
+        .file-zone:hover {
+            border-color: rgba(105, 240, 199, 0.48);
+            transform: translateY(-1px);
+        }
+
+        .file-zone-title {
+            display: block;
+            margin-bottom: 10px;
+            color: var(--text);
+            font-size: 0.84rem;
+            font-weight: 700;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+        }
+
+        .file-zone input[type="file"] {
+            display: inline-block;
+            max-width: 100%;
+            color: var(--muted);
+            font: inherit;
+        }
+
+        .file-zone small {
+            display: block;
+            margin-top: 12px;
+            color: var(--muted);
+            line-height: 1.5;
+        }
+
+        button {
+            cursor: pointer;
+            border: 0;
+            border-radius: 16px;
+            padding: 14px 20px;
+            font: inherit;
+            font-weight: 600;
+            color: #05120f;
+            background: linear-gradient(135deg, var(--accent), #aef7e3);
+            box-shadow: 0 14px 36px rgba(105, 240, 199, 0.22);
+            transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
+        }
+
+        .mode-select {
+            display: grid;
+            gap: 8px;
+            margin: 14px 0;
+            color: var(--muted);
+            font-size: .86rem;
+        }
+
+        .mode-select select {
+            width: 100%;
+            padding: 11px 12px;
+            border-radius: 12px;
+            color: var(--text);
+            background: #111722;
+            border: 1px solid var(--border);
+        }
+
+        .settings-link { color: var(--accent); text-decoration: none; font-weight: 700; }
+
+        button:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 16px 40px rgba(105, 240, 199, 0.28);
+            filter: brightness(1.03);
+        }
+
+        .details {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            margin-top: 22px;
+        }
+
+        .detail-card {
+            padding: 20px;
+            border-radius: 22px;
+            border: 1px solid var(--border);
+            background: rgba(255, 255, 255, 0.03);
+        }
+
+        .detail-card h3 {
+            margin: 0 0 10px;
+            font-size: 1rem;
+            letter-spacing: -0.01em;
+        }
+
+        .detail-card p {
+            margin: 0;
+            color: var(--muted);
+            line-height: 1.6;
+        }
+
+        @media (max-width: 980px) {
+            .hero,
+            .details {
+                grid-template-columns: 1fr;
+            }
+
+            .metrics {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 640px) {
+            .page {
+                width: min(100% - 20px, 1180px);
+                padding: 18px 0 30px;
+            }
+
+            .hero {
+                padding: 20px;
+                border-radius: 22px;
+            }
+
+            h1 {
+                font-size: 2.5rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <main class="page">
+        <section class="hero">
+            <div class="hero-copy">
+                <div class="eyebrow">
+                    <span class="dot"></span>
+                    Privacy Defense Console
+                </div>
+                <h1>SnapSecure</h1>
+                <p class="lead">
+                    A hybrid OCR system for detecting and selectively redacting sensitive information from your screenshots
+                </p>
+
+                <div class="metrics">
+                    <div class="metric">
+                        <strong>Privacy</strong>
+                        <span>Your screenshots stay on your machine through the full analysis as it runs locally on your device</span>
+                    </div>
+                    <div class="metric">
+                        <strong>Clear Workflow</strong>
+                        <span>Scan, inspect, redact, restore, and download without leaving a single review session.</span>
+                    </div>
+                    <div class="metric">
+                        <strong>Precision</strong>
+                        <span>Rule-based detection now works with ML sensitivity scoring and NLP entity analysis.</span>
+                    </div>
+                </div>
+            </div>
+
+            <aside class="upload-card">
+                <h2>Scan A Screenshot</h2>
+                <p>Upload an image to start the analysis and move into highlight and redaction review.</p>
+                <form action="/upload" method="POST" enctype="multipart/form-data">
+                    <label class="file-zone">
+                        <span class="file-zone-title">Choose Screenshot</span>
+                        <input type="file" name="screenshot" accept="image/*" required>
+                        <small>
+                            Best results come from clear screenshots with visible field labels such as
+                            phone number, transaction ID, password, email, UPI ID, or account data.
+                        </small>
+                    </label>
+                    <label class="mode-select">
+                        OCR mode
+                        <select name="ocr_mode">
+                            <option value="auto">Automatic (recommended)</option>
+                            <option value="handwriting">Handwriting / low quality</option>
+                        </select>
+                    </label>
+                    <button type="submit">Analyze Screenshot</button>
+                </form>
+            </aside>
+        </section>
+
+        <section class="details">
+            <article class="detail-card">
+                <h3>Workflow</h3>
+                <p>Upload, inspect highlighted detections, toggle redactions, then download the sanitized image into the app's export folder.</p>
+            </article>
+            <article class="detail-card">
+                <h3>Private By Design</h3>
+                <p>Originals and OCR variants remain in short-lived memory. Only the current generated preview can be requested.</p>
+            </article>
+            <article class="detail-card">
+                <h3>Client Rules</h3>
+                <p><a class="settings-link" href="/custom-rules">Add a sensitive-data type without writing Python</a>{% if custom_rule_labels %}. Enabled: {{ custom_rule_labels|join(', ') }}{% endif %}</p>
+            </article>
+        </section>
+    </main>
+</body>
+</html>

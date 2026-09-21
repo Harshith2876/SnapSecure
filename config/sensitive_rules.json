@@ -1,0 +1,19 @@
+[
+  {
+    "id": "roll_no",
+    "label": "roll no",
+    "keywords": [
+      "id"
+    ],
+    "regex": "\\b[0-9]{5}[A-Z][0-9]{4}\\b",
+    "weight": 2,
+    "priority": 60,
+    "color": "orange",
+    "enabled": true,
+    "source": "client_rule_builder",
+    "sensitivity": "medium",
+    "examples": [
+      "24011A6212"
+    ]
+  }
+]

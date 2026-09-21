@@ -1,0 +1,201 @@
+# SnapSecure
+
+SnapSecure is a college project for finding and hiding sensitive information in screenshots. It reads text from an image, detects private values, shows the risk level, and lets the user select which values should be redacted.
+
+**SnapSecure is provided as a portable local Python application. It runs on the user’s own system through Flask at `127.0.0.1:5000`.**
+
+## Main features
+
+- Tesseract and EasyOCR hybrid text recognition
+- Extra OCR mode for handwriting or low-quality screenshots
+- Detection for Aadhaar, PAN, cards, email, phone, OTP, UPI, transaction details, names, addresses, and other sensitive values
+- Detection when a value is beside or below a heading
+- Duplicate and overlapping finding cleanup
+- Original and current risk scores that change after redaction
+- Select one finding, redact all, or clear the selected redactions
+- Download the current redacted image
+- Add new client-specific sensitive types without editing Python
+
+## Privacy note
+
+Uploaded screenshots are processed locally on the user's own PC. SnapSecure does not permanently save the original screenshot or its OCR preprocessing images.
+
+Each scan is kept temporarily in memory under a random scan ID. Old scans expire automatically, and restarting SnapSecure clears all scans. Only the current generated preview and redacted download are available temporarily. The Flask server listens only on `127.0.0.1`, so it is not shared with other computers on the network.
+
+Older versions of this project may have created files inside `uploads/` or `downloads/`. These folders are not used or served by the current version. Delete old screenshots manually before sharing the project.
+
+## Windows requirements
+
+- Windows 10 or Windows 11
+- Python 3.10, 3.11, or 3.12
+- Internet connection during installation
+- Tesseract OCR is recommended
+
+When installing Python, select **Add Python to PATH**.
+
+Tesseract should be available on `PATH` or installed at:
+
+```text
+C:\Program Files\Tesseract-OCR\tesseract.exe
+```
+
+EasyOCR is installed automatically from `requirements.txt`. Its free English model may be downloaded the first time it is used, so the first scan can take longer.
+
+## Install on another Windows PC
+
+1. Extract the complete SnapSecure ZIP file. Do not run it from inside the ZIP preview.
+2. Open the extracted `SnapSecure` folder.
+3. Open the `scripts` folder.
+4. Double-click `install_windows.bat` once.
+5. Wait while it creates `.venv` and installs the Python packages.
+6. Double-click `run_windows.bat`.
+7. Open `http://127.0.0.1:5000` if the browser does not open automatically.
+
+The `.venv` folder belongs only to that PC. It is intentionally not included in the portable ZIP.
+
+### Manual installation
+
+If batch files are blocked, open Command Prompt inside the project folder and run:
+
+```bat
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+## Run SnapSecure
+
+Double-click:
+
+```text
+scripts\run_windows.bat
+```
+
+The script activates `.venv`, opens the browser, and starts SnapSecure at:
+
+```text
+http://127.0.0.1:5000
+```
+
+Keep the Command Prompt window open while using the app.
+
+## Stop SnapSecure
+
+Click the Command Prompt window and press:
+
+```text
+CTRL + C
+```
+
+Then close the window. All in-memory scans are removed when the program stops.
+
+## Add a custom sensitive-data type
+
+1. Start SnapSecure.
+2. Click **Add a sensitive-data type without writing Python** on the homepage.
+3. Enter a name such as `Patient ID`, `Employee ID`, or `Policy Number`.
+4. Add alternate labels such as `UHID, MRN, Hospital No`.
+5. Add example values such as `PAT123456, PAT987654`.
+6. Select the pattern type and sensitivity level.
+7. Enter sample text and click **Test Before Saving**.
+8. Save the rule when the detected value is correct.
+
+Rules are saved in `config/sensitive_rules.json`. For example, values `EMP12345` and `EMP67890` produce a pattern similar to `\bEMP[0-9]{5}\b`. The advanced regex field is optional.
+
+## Create a clean portable ZIP
+
+Run:
+
+```bat
+python packaging\create_package.py
+```
+
+This creates:
+
+```text
+packaging\SnapSecure_Portable.zip
+```
+
+The package includes the application code, templates, configuration, requirements, Windows scripts, and README. It excludes `.venv`, caches, `uploads`, `downloads`, temporary files, logs, old screenshots, and test outputs.
+
+## Troubleshooting
+
+### “Python was not found”
+
+Install Python 3.10–3.12 and select **Add Python to PATH**. Close and reopen the project folder, then run `scripts\install_windows.bat` again.
+
+### Package installation failed
+
+Check the internet connection. Delete an incomplete `.venv` folder and run `scripts\install_windows.bat` again. EasyOCR and its supporting packages are large, so installation can take several minutes.
+
+### Tesseract was not found
+
+Install the Windows Tesseract OCR program. Add it to `PATH`, set the `TESSERACT_CMD` environment variable, or install it in `C:\Program Files\Tesseract-OCR`. SnapSecure can still try EasyOCR when Tesseract is unavailable.
+
+### The first scan is slow
+
+EasyOCR may be downloading or loading its model for the first time. Later scans reuse the same loaded reader.
+
+### Port 5000 is already in use
+
+Another Flask program may already be running. Stop the other program with `CTRL + C`, then run `scripts\run_windows.bat` again.
+
+### A scan expired
+
+For privacy, scans expire from memory. Upload the screenshot again and continue the review.
+
+### OCR misses handwriting
+
+Choose **Handwriting / low quality** from the OCR mode list before scanning. Clearer, tightly cropped images still give the best results.
+
+### Detection debugging for development
+
+`app.py` contains `DEBUG_DETECTIONS = False`. Keep it false during normal use.
+Setting it to true prints OCR and finding counts plus removed duplicates in the
+terminal. It does not save debug screenshots.
+
+## Project structure
+
+```text
+SnapSecure/
+|-- app.py
+|-- modules/
+|-- templates/
+|-- static/
+|-- config/
+|-- temp/
+|-- scripts/
+|   |-- install_windows.bat
+|   `-- run_windows.bat
+|-- packaging/
+|   `-- create_package.py
+|-- tests/
+|-- requirements.txt
+|-- README.md
+`-- .gitignore
+```
+
+The development copy also contains `tests/`. The clean portable ZIP may omit
+the tests because they are not needed to run the application.
+
+The easiest learning order is:
+
+1. `app.py` – Flask routes and the complete scan flow
+2. `modules/preprocessor.py` and `modules/ocr.py` – image preparation and OCR
+3. `modules/detector.py` and `modules/layout_detector.py` – sensitive-data detection
+4. `modules/finding_resolver.py` – duplicate finding cleanup
+5. `modules/riskScore.py` – adaptive risk calculation
+6. `modules/masker.py` – highlighting and redaction
+7. `modules/custom_rules.py` – client rule builder
+
+## Run the tests
+
+If the `tests/` folder is present in your development copy, use:
+
+```bat
+.venv\Scripts\activate
+python -m unittest discover -s tests -v
+```
+
+The tests cover privacy-safe uploads, duplicate resolution, email repair, heading-based detection, custom rules, and risk reduction.

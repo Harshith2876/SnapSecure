@@ -1,0 +1,7 @@
+Flask>=3.0.0
+numpy>=1.26.0
+opencv-python>=4.9.0
+pytesseract>=0.3.10
+easyocr>=1.7.1
+scikit-learn>=1.4.0
+spacy>=3.7.0

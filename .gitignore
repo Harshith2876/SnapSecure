@@ -1,0 +1,17 @@
+.agent/
+.agents/
+codex/
+.codex/
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+uploads/
+downloads/
+temp/*
+!temp/.gitkeep
+*.log
+debug_outputs/
+.DS_Store
+.pytest_cache/
+packaging/SnapSecure_Portable.zip
