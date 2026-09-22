@@ -349,6 +349,8 @@
 
         .viewer {
             padding: 18px;
+            display: flex;
+            flex-direction: column;
         }
 
         .viewer-header {
@@ -373,21 +375,72 @@
 
         .preview-shell {
             position: relative;
-            overflow: hidden;
             border-radius: 24px;
             border: 1px solid rgba(255, 255, 255, 0.08);
             background:
                 radial-gradient(circle at top, rgba(116, 180, 255, 0.08), transparent 25%),
                 rgba(6, 9, 15, 0.96);
-            padding: 14px;
+            padding: 16px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 280px;
+            max-height: 78vh;
+            overflow: hidden;
         }
 
-        .preview-shell img {
+        .image-stage {
+            position: relative;
+            display: inline-block;
+            max-width: 100%;
+            max-height: calc(78vh - 32px);
+            line-height: 0;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .image-stage img {
             display: block;
-            width: 100%;
+            max-width: 100%;
+            max-height: calc(78vh - 32px);
+            width: auto;
             height: auto;
             border-radius: 16px;
             background: #05070c;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+            cursor: pointer;
+        }
+
+        .overlay-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            border-radius: 16px;
+            overflow: hidden;
+            pointer-events: none;
+        }
+
+        .finding-overlay {
+            position: absolute;
+            cursor: pointer;
+            border-radius: 4px;
+            background: transparent;
+            box-sizing: border-box;
+            transition: background 0.15s ease, box-shadow 0.15s ease;
+            pointer-events: auto;
+            z-index: 10;
+        }
+
+        .finding-overlay:hover {
+            background: rgba(105, 240, 199, 0.18);
+            box-shadow: 0 0 0 2px rgba(105, 240, 199, 0.6);
+        }
+
+        .finding-overlay.redacted:hover {
+            background: rgba(255, 94, 135, 0.18);
+            box-shadow: 0 0 0 2px rgba(255, 94, 135, 0.6);
         }
 
         .toolbar {
@@ -434,6 +487,15 @@
                 flex-direction: column;
                 align-items: flex-start;
             }
+
+            .preview-shell {
+                max-height: 65vh;
+            }
+
+            .image-stage,
+            .image-stage img {
+                max-height: calc(65vh - 32px);
+            }
         }
     </style>
 </head>
@@ -471,7 +533,7 @@
                 <p class="muted" style="font-size: .82rem;">OCR: {{ context.get('ocr', {}).get('label', 'Tesseract') }}</p>
 
                 {% if findings %}
-                    <p class="muted">Click on the detected findings to redact the image. Click again to restore the original content.</p>
+                    <p class="muted">Click any highlighted sensitive region directly on the image to redact or restore it.</p>
 
                     <div class="action-row">
                         <form action="/redact" method="POST">
@@ -484,42 +546,22 @@
                         </form>
                     </div>
 
-                    <div class="findings-title">
-                        <h2>Detected Findings</h2>
-                        <span class="finding-count">{{ findings|length }} item{% if findings|length != 1 %}s{% endif %}</span>
-                    </div>
-
-                    <div class="stack">
-                        {% for finding in findings %}
-                            <form action="/redact" method="POST">
-                                <input type="hidden" name="scan_id" value="{{ scan_id }}">
-                                <input type="hidden" name="action" value="single">
-                                <input type="hidden" name="finding_index" value="{{ loop.index0 }}">
-                                {% for index in selected_indices %}
-                                    <input type="hidden" name="selected_indices" value="{{ index }}">
-                                {% endfor %}
-                                <button class="finding-button{% if loop.index0 in selected_indices %} active{% endif %}" type="submit">
-                                    <span class="finding-type">{{ finding['type'] }}</span>
-                                    <span class="finding-value">{{ finding['value'] }}</span>
-                                    <span class="finding-state">
-                                        {% if loop.index0 in selected_indices %}
-                                            Click to restore the original content
-                                        {% else %}
-                                            Click to redact this region
-                                        {% endif %}
-                                    </span>
-                                </button>
-                            </form>
-                        {% endfor %}
-                    </div>
-
-                    <div class="action-row" style="margin-top: 16px;">
+                    <div class="action-row">
                         <form action="/redact" method="POST">
                             <input type="hidden" name="scan_id" value="{{ scan_id }}">
                             <input type="hidden" name="action" value="clear">
                             <button class="btn-danger" type="submit">Clear All Redactions</button>
                         </form>
                     </div>
+
+                    <form id="redactSingleForm" action="/redact" method="POST" style="display: none;">
+                        <input type="hidden" name="scan_id" value="{{ scan_id }}">
+                        <input type="hidden" name="action" value="single">
+                        <input type="hidden" name="finding_index" id="redactFindingIndex" value="">
+                        {% for index in selected_indices %}
+                            <input type="hidden" name="selected_indices" value="{{ index }}">
+                        {% endfor %}
+                    </form>
                 {% else %}
                     <div class="empty">
                         No concrete redactable findings were detected in this screenshot.
@@ -536,12 +578,40 @@
                 <div class="viewer-header">
                     <div>
                         <h2>Visual Review</h2>
-                        <p>Inspect the current highlighted or redacted image before exporting the final secure copy.</p>
+                        <p>Click any highlighted region directly on the image to redact it. Click again to restore.</p>
                     </div>
                 </div>
 
                 <div class="preview-shell">
-                    <img src="{{ url_for('scan_preview', scan_id=scan_id) }}" alt="Current private highlighted or redacted screenshot">
+                    <div class="image-stage" id="imageStage">
+                        <img id="previewImage"
+                             src="{{ url_for('scan_preview', scan_id=scan_id) }}"
+                             alt="Current private highlighted or redacted screenshot"
+                             data-natural-width="{{ image_width }}"
+                             data-natural-height="{{ image_height }}">
+                        
+                        <div class="overlay-container" id="overlayContainer">
+                            {% for region in regions %}
+                                {% set is_selected = region['index'] in selected_indices %}
+                                {% set x1 = region['bbox'][0] %}
+                                {% set y1 = region['bbox'][1] %}
+                                {% set x2 = region['bbox'][2] %}
+                                {% set y2 = region['bbox'][3] %}
+                                <div class="finding-overlay{% if is_selected %} redacted{% endif %}"
+                                     data-finding-index="{{ region['index'] }}"
+                                     data-x1="{{ x1 }}"
+                                     data-y1="{{ y1 }}"
+                                     data-x2="{{ x2 }}"
+                                     data-y2="{{ y2 }}"
+                                     style="left: {{ (x1 / image_width * 100)|round(4) if image_width else 0 }}%;
+                                            top: {{ (y1 / image_height * 100)|round(4) if image_height else 0 }}%;
+                                            width: {{ (((x2 - x1) / image_width) * 100)|round(4) if image_width else 0 }}%;
+                                            height: {{ (((y2 - y1) / image_height) * 100)|round(4) if image_height else 0 }}%;"
+                                     title="{% if is_selected %}Click to restore {{ region['type'] }}{% else %}Click to redact {{ region['type'] }}{% endif %}: {{ region['value'] }}">
+                                </div>
+                            {% endfor %}
+                        </div>
+                    </div>
                 </div>
 
                 <div class="toolbar">
@@ -556,5 +626,129 @@
             </section>
         </section>
     </main>
+    <script id="regionsData" type="application/json">
+        {{ regions|tojson }}
+    </script>
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const previewImg = document.getElementById('previewImage');
+            const imageStage = document.getElementById('imageStage');
+            const overlayContainer = document.getElementById('overlayContainer');
+            
+            let regions = [];
+            const regionsScript = document.getElementById('regionsData');
+            if (regionsScript) {
+                try {
+                    regions = JSON.parse(regionsScript.textContent);
+                } catch (err) {
+                    console.error('Error parsing regions data', err);
+                }
+            }
+
+            function triggerRedact(findingIndex) {
+                if (findingIndex === null || findingIndex === undefined || isNaN(findingIndex)) return;
+                const form = document.getElementById('redactSingleForm');
+                const indexInput = document.getElementById('redactFindingIndex');
+                if (form && indexInput) {
+                    indexInput.value = findingIndex;
+                    form.submit();
+                } else {
+                    const dynamicForm = document.createElement('form');
+                    dynamicForm.method = 'POST';
+                    dynamicForm.action = '/redact';
+                    
+                    const scanInput = document.createElement('input');
+                    scanInput.type = 'hidden';
+                    scanInput.name = 'scan_id';
+                    scanInput.value = {{ scan_id|tojson }};
+                    dynamicForm.appendChild(scanInput);
+
+                    const actionInput = document.createElement('input');
+                    actionInput.type = 'hidden';
+                    actionInput.name = 'action';
+                    actionInput.value = 'single';
+                    dynamicForm.appendChild(actionInput);
+
+                    const indexInput = document.createElement('input');
+                    indexInput.type = 'hidden';
+                    indexInput.name = 'finding_index';
+                    indexInput.value = findingIndex;
+                    dynamicForm.appendChild(indexInput);
+
+                    {% for index in selected_indices %}
+                    const selInput{{ loop.index0 }} = document.createElement('input');
+                    selInput{{ loop.index0 }}.type = 'hidden';
+                    selInput{{ loop.index0 }}.name = 'selected_indices';
+                    selInput{{ loop.index0 }}.value = '{{ index }}';
+                    dynamicForm.appendChild(selInput{{ loop.index0 }});
+                    {% endfor %}
+
+                    document.body.appendChild(dynamicForm);
+                    dynamicForm.submit();
+                }
+            }
+
+            if (overlayContainer) {
+                overlayContainer.addEventListener('click', (e) => {
+                    const overlay = e.target.closest('.finding-overlay');
+                    if (overlay) {
+                        e.stopPropagation();
+                        const idxStr = overlay.getAttribute('data-finding-index');
+                        if (idxStr !== null) {
+                            triggerRedact(parseInt(idxStr, 10));
+                        }
+                    }
+                });
+            }
+
+            if (imageStage) {
+                imageStage.addEventListener('click', (e) => {
+                    if (!previewImg || !regions || regions.length === 0) return;
+                    const rect = previewImg.getBoundingClientRect();
+                    
+                    const clientX = e.clientX;
+                    const clientY = e.clientY;
+
+                    if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
+                        return;
+                    }
+
+                    const renderedW = rect.width;
+                    const renderedH = rect.height;
+                    if (renderedW <= 0 || renderedH <= 0) return;
+
+                    const naturalW = previewImg.naturalWidth || parseInt(previewImg.getAttribute('data-natural-width'), 10) || renderedW;
+                    const naturalH = previewImg.naturalHeight || parseInt(previewImg.getAttribute('data-natural-height'), 10) || renderedH;
+
+                    const dispX = clientX - rect.left;
+                    const dispY = clientY - rect.top;
+
+                    const origX = dispX * (naturalW / renderedW);
+                    const origY = dispY * (naturalH / renderedH);
+
+                    let matches = [];
+                    const pad = 6;
+
+                    for (const r of regions) {
+                        const bbox = r.bbox;
+                        if (!bbox || bbox.length < 4) continue;
+                        const x1 = bbox[0];
+                        const y1 = bbox[1];
+                        const x2 = bbox[2];
+                        const y2 = bbox[3];
+                        if (origX >= (x1 - pad) && origX <= (x2 + pad) && origY >= (y1 - pad) && origY <= (y2 + pad)) {
+                            const area = Math.max(1, (x2 - x1) * (y2 - y1));
+                            matches.push({ index: r.index, area: area });
+                        }
+                    }
+
+                    if (matches.length > 0) {
+                        matches.sort((a, b) => a.area - b.area);
+                        triggerRedact(matches[0].index);
+                    }
+                });
+            }
+        });
+    </script>
 </body>
 </html>

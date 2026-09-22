@@ -22,7 +22,9 @@ from modules.detector import detect_sensitive_data
 from modules.finding_resolver import resolve_findings
 from modules.hybrid_analyzer import enrich_with_hybrid_analysis
 from modules.layout_detector import detect_layout_sensitive_data, group_ocr_lines
-from modules.masker import encode_png, highlight_sensitive, redact_sensitive
+from modules.masker import (
+    encode_png, highlight_sensitive, match_findings_to_regions, redact_sensitive,
+)
 from modules.ocr import extract_text
 from modules.preprocessor import decode_image, preprocess_image
 from modules.riskScore import calculate_risk
@@ -147,6 +149,8 @@ def _refresh_rendered_images(scan, selected_indices):
 
 
 def _render_scan(scan_id, scan):
+    height, width = (scan["image"].shape[:2] if scan.get("image") is not None else (1, 1))
+    regions = match_findings_to_regions(scan.get("extracted"), scan.get("findings"))
     return render_template(
         "result.html",
         scan_id=scan_id,
@@ -154,6 +158,9 @@ def _render_scan(scan_id, scan):
         findings=scan["findings"],
         context=scan["context"],
         selected_indices=scan["selected_indices"],
+        image_width=width,
+        image_height=height,
+        regions=regions,
     )
 
 
