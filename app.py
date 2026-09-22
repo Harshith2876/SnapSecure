@@ -12,6 +12,8 @@ import uuid
 from collections import OrderedDict
 from io import BytesIO
 
+import cv2
+import numpy as np
 from flask import Flask, abort, make_response, render_template, request, send_file
 
 from modules.contextAnalyzer import analyze_context
@@ -25,6 +27,7 @@ from modules.layout_detector import detect_layout_sensitive_data, group_ocr_line
 from modules.masker import (
     encode_png, highlight_sensitive, match_findings_to_regions, redact_sensitive,
 )
+from modules.memory_store import RAM_STORE
 from modules.ocr import extract_text
 from modules.preprocessor import decode_image, preprocess_image
 from modules.riskScore import calculate_risk
@@ -90,7 +93,15 @@ def _get_scan(scan_id):
         if scan:
             scan["touched"] = time.time()
             _SCANS.move_to_end(scan_id)
+            return scan
+    session = RAM_STORE.get_session(scan_id)
+    if session and session.get("results"):
+        scan = session["results"]
+        with _SCAN_LOCK:
+            _SCANS[scan_id] = scan
+            _SCANS.move_to_end(scan_id)
         return scan
+    return None
 
 
 def _full_ocr_text(extracted):
@@ -315,7 +326,112 @@ def custom_rules():
     )
 
 
+def _async_analyze_surveillance(scan_id, image):
+    """Background worker executing lazy on-demand analysis upon user request."""
+    try:
+        extracted, findings, risk, context = analyze_image(image, "auto")
+        scan = {
+            "image": image,
+            "extracted": extracted,
+            "findings": findings,
+            "risk": risk,
+            "context": context,
+            "created": time.time(),
+            "touched": time.time(),
+            "selected_indices": [],
+        }
+        _refresh_rendered_images(scan, [])
+        with _SCAN_LOCK:
+            _SCANS[scan_id] = scan
+            _SCANS.move_to_end(scan_id)
+        RAM_STORE.update_status(scan_id, "READY", results=scan)
+    except Exception as exc:
+        RAM_STORE.update_status(scan_id, "FAILED", error=str(exc))
+
+
+@app.route("/surveillance/<scan_id>")
+def surveillance(scan_id):
+    scan = _get_scan(scan_id)
+    if scan:
+        return _render_scan(scan_id, scan)
+
+    session = RAM_STORE.get_session(scan_id)
+    if not session:
+        return render_template(
+            "error.html",
+            title="Screenshot expired",
+            message="This surveillance screenshot has expired or is no longer in memory.",
+        ), 410
+
+    status = session.get("status", "WAITING_FOR_USER")
+
+    if status == "READY" and session.get("results"):
+        scan = session["results"]
+        with _SCAN_LOCK:
+            _SCANS[scan_id] = scan
+            _SCANS.move_to_end(scan_id)
+        return _render_scan(scan_id, scan)
+
+    if status == "FAILED":
+        return render_template(
+            "error.html",
+            title="Analysis issue",
+            message=session.get("error", "Unable to analyze screenshot."),
+        ), 422
+
+    if status == "WAITING_FOR_USER":
+        pil_image = session["image"]
+        rgb_array = np.array(pil_image.convert("RGB"))
+        image = cv2.cvtColor(rgb_array, cv2.COLOR_RGB2BGR)
+
+        RAM_STORE.update_status(scan_id, "PROCESSING")
+        worker = threading.Thread(
+            target=_async_analyze_surveillance,
+            args=(scan_id, image),
+            daemon=True,
+            name=f"SurveillanceWorker-{scan_id[:8]}",
+        )
+        worker.start()
+
+    return render_template("scanning.html", scan_id=scan_id)
+
+
+@app.route("/surveillance/status/<scan_id>")
+def surveillance_status(scan_id):
+    if _get_scan(scan_id):
+        return {"status": "READY", "error": None}
+
+    session = RAM_STORE.get_session(scan_id)
+    if not session:
+        return {"status": "EXPIRED", "error": "Screenshot session expired"}, 410
+
+    return {
+        "status": session.get("status", "WAITING_FOR_USER"),
+        "error": session.get("error"),
+    }
+
+
+@app.route("/stream_image/<scan_id>")
+@app.route("/image_stream/<scan_id>")
+def stream_image(scan_id):
+    scan = _get_scan(scan_id)
+    if scan and scan.get("preview_png"):
+        img_bytes = scan["preview_png"]
+    else:
+        img_bytes = RAM_STORE.get_png_bytes(scan_id)
+
+    if not img_bytes:
+        abort(404)
+
+    response = make_response(img_bytes)
+    response.headers["Content-Type"] = "image/png"
+    response.headers["Cache-Control"] = "no-store, private, max-age=0"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 if __name__ == "__main__":
     # SnapSecure is privacy-focused, so the shared version listens only on
     # this computer. It is not exposed to other devices on the network.
     app.run(host="127.0.0.1", port=5000, debug=False)
+
