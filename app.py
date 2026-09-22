@@ -109,7 +109,8 @@ def _full_ocr_text(extracted):
     return normalize_ocr_text("\n".join(line["text"] for line in lines))
 
 
-def analyze_image(image, ocr_mode="auto"):
+def analyze_image(image, ocr_mode="lite"):
+    scan_start = time.perf_counter()
     variants = preprocess_image(image)
     extracted, ocr_status = extract_text(
         variants, mode=ocr_mode, return_status=True, debug=DEBUG_DETECTIONS
@@ -128,6 +129,19 @@ def analyze_image(image, ocr_mode="auto"):
     context["ocr"] = ocr_status
     findings = resolve_findings(findings, extracted, debug=DEBUG_DETECTIONS)
     risk = calculate_risk(findings, context)
+
+    total_scan_time = round(time.perf_counter() - scan_start, 3)
+    ocr_status["total_scan_time"] = total_scan_time
+    print(
+        f"Scan summary: mode={ocr_status.get('mode')} "
+        f"total={total_scan_time}s "
+        f"tesseract={ocr_status.get('tesseract_time')}s "
+        f"({ocr_status.get('tesseract_calls')} calls) "
+        f"easyocr={ocr_status.get('easyocr_time')}s "
+        f"({ocr_status.get('easyocr_calls')} calls) "
+        f"confidence={ocr_status.get('tesseract_confidence')} "
+        f"fallback={ocr_status.get('easyocr_fallback_triggered')}"
+    )
     return extracted, findings, risk, context
 
 
@@ -193,7 +207,7 @@ def upload():
     try:
         image = decode_image(image_bytes)
         extracted, findings, risk, context = analyze_image(
-            image, request.form.get("ocr_mode", "auto")
+            image, request.form.get("ocr_mode", "lite")
         )
     except (RuntimeError, ValueError) as exc:
         return render_template("error.html", title="Analysis issue", message=str(exc)), 422
@@ -329,7 +343,7 @@ def custom_rules():
 def _async_analyze_surveillance(scan_id, image):
     """Background worker executing lazy on-demand analysis upon user request."""
     try:
-        extracted, findings, risk, context = analyze_image(image, "auto")
+        extracted, findings, risk, context = analyze_image(image, "lite")
         scan = {
             "image": image,
             "extracted": extracted,
