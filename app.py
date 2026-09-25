@@ -10,11 +10,16 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
 import cv2
 import numpy as np
-from flask import Flask, abort, make_response, render_template, request, send_file
+from flask import (
+    Flask, abort, jsonify, make_response, redirect, render_template, request,
+    send_file, url_for,
+)
+from werkzeug.utils import secure_filename
 
 from modules.contextAnalyzer import analyze_context
 from modules.custom_rules import (
@@ -28,19 +33,49 @@ from modules.masker import (
     encode_png, highlight_sensitive, match_findings_to_regions, redact_sensitive,
 )
 from modules.memory_store import RAM_STORE
+from modules.ml_classifier import _train_classifier
+from modules.nlp_analyzer import _load_spacy_model
 from modules.ocr import extract_text
 from modules.preprocessor import decode_image, preprocess_image
 from modules.riskScore import calculate_risk
 
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 15 * 1024 * 1024
 
 DEBUG_DETECTIONS = False
 SCAN_TTL_SECONDS = int(os.environ.get("SNAPSECURE_SCAN_TTL", "1800"))
 MAX_ACTIVE_SCANS = int(os.environ.get("SNAPSECURE_MAX_SCANS", "20"))
 _SCANS = OrderedDict()
 _SCAN_LOCK = threading.RLock()
+
+# --- Upload limits -----------------------------------------------------------
+# Per-screenshot limit (unchanged from the original 15 MB single upload).
+MAX_UPLOAD_FILE_BYTES = int(os.environ.get("SNAPSECURE_MAX_FILE_MB", "15")) * 1024 * 1024
+# Screenshots per batch. Capped at MAX_ACTIVE_SCANS so a finished batch can
+# never evict its own results from the bounded in-memory scan cache.
+MAX_BATCH_FILES = max(1, min(
+    int(os.environ.get("SNAPSECURE_MAX_BATCH_FILES", "10")), MAX_ACTIVE_SCANS
+))
+# Whole multipart request (all screenshots together).
+app.config["MAX_CONTENT_LENGTH"] = (
+    int(os.environ.get("SNAPSECURE_MAX_REQUEST_MB", "60")) * 1024 * 1024
+)
+ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"}
+
+# --- Batch processing ----------------------------------------------------------
+# Worker threads, not processes: Tesseract runs as a separate process per call
+# and OpenCV/NumPy release the GIL, so threads overlap the heavy work while
+# every result stays in this process's private in-memory scan cache.
+BATCH_WORKERS = max(1, int(os.environ.get(
+    "SNAPSECURE_BATCH_WORKERS", str(min(4, max(2, os.cpu_count() or 2)))
+)))
+MAX_ACTIVE_BATCHES = int(os.environ.get("SNAPSECURE_MAX_BATCHES", "10"))
+_BATCHES = OrderedDict()
+_BATCH_LOCK = threading.RLock()
+_BATCH_EXECUTOR = None
+_EXECUTOR_LOCK = threading.Lock()
+_MODELS_WARM = False
+_WARM_LOCK = threading.Lock()
 
 
 def normalize_ocr_text(text):
@@ -65,11 +100,22 @@ def _cleanup_scans():
             _SCANS.popitem(last=False)
 
 
+def _cleanup_batches():
+    cutoff = time.time() - SCAN_TTL_SECONDS
+    with _BATCH_LOCK:
+        expired = [batch_id for batch_id, batch in _BATCHES.items() if batch["touched"] < cutoff]
+        for batch_id in expired:
+            _BATCHES.pop(batch_id, None)
+        while len(_BATCHES) > MAX_ACTIVE_BATCHES:
+            _BATCHES.popitem(last=False)
+
+
 @app.before_request
 def cleanup_expired_private_scans():
     # Removing the cache entry releases the original NumPy array and every
     # generated preview; no background upload directory cleanup is required.
     _cleanup_scans()
+    _cleanup_batches()
 
 
 def _store_scan(scan):
@@ -109,14 +155,24 @@ def _full_ocr_text(extracted):
     return normalize_ocr_text("\n".join(line["text"] for line in lines))
 
 
-def analyze_image(image, ocr_mode="lite"):
+def analyze_image(image, ocr_mode="lite", progress=None):
+    """Run the complete pipeline for ONE image.
+
+    Every value here is local to this call, so concurrent calls from batch
+    worker threads never share OCR output, findings, context or risk.
+    ``progress`` is an optional callback receiving a stage name.
+    """
+    report = progress or (lambda stage: None)
     scan_start = time.perf_counter()
+    report("preprocessing")
     variants = preprocess_image(image)
+    report("ocr")
     extracted, ocr_status = extract_text(
         variants, mode=ocr_mode, return_status=True, debug=DEBUG_DETECTIONS
     )
     full_text = _full_ocr_text(extracted)
 
+    report("detecting")
     findings = detect_sensitive_data(full_text, extracted)
     findings.extend(detect_layout_sensitive_data(extracted))
     findings.extend(detect_custom_rules(full_text, extracted))
@@ -127,7 +183,9 @@ def analyze_image(image, ocr_mode="lite"):
         full_text, extracted, findings, context
     )
     context["ocr"] = ocr_status
+    report("resolving")
     findings = resolve_findings(findings, extracted, debug=DEBUG_DETECTIONS)
+    report("scoring")
     risk = calculate_risk(findings, context)
 
     total_scan_time = round(time.perf_counter() - scan_start, 3)
@@ -173,7 +231,8 @@ def _refresh_rendered_images(scan, selected_indices):
     scan["risk"] = calculate_risk(scan["findings"], scan["context"], selected_indices)
 
 
-def _render_scan(scan_id, scan):
+def _render_scan(scan_id, scan, embed=False):
+    """Render the review page. ``embed`` drops page chrome for the batch viewer."""
     height, width = (scan["image"].shape[:2] if scan.get("image") is not None else (1, 1))
     regions = match_findings_to_regions(scan.get("extracted"), scan.get("findings"))
     return render_template(
@@ -186,23 +245,231 @@ def _render_scan(scan_id, scan):
         image_width=width,
         image_height=height,
         regions=regions,
+        batch_id=scan.get("batch_id"),
+        embed=embed,
     )
+
+
+# --- Batch (multi-screenshot) processing ---------------------------------------
+
+def _get_batch_executor():
+    global _BATCH_EXECUTOR
+    with _EXECUTOR_LOCK:
+        if _BATCH_EXECUTOR is None:
+            _BATCH_EXECUTOR = ThreadPoolExecutor(
+                max_workers=BATCH_WORKERS, thread_name_prefix="SnapSecureBatch"
+            )
+        return _BATCH_EXECUTOR
+
+
+def _ensure_models_warm():
+    """Load shared lazy models once before workers use them in parallel.
+
+    ``lru_cache`` does not stop two threads from building the same model at
+    the same time; loading here under a lock avoids duplicate spaCy loads and
+    classifier training when a batch starts. EasyOCR keeps its own lock and is
+    still loaded only when a scan actually needs it.
+    """
+    global _MODELS_WARM
+    if _MODELS_WARM:
+        return
+    with _WARM_LOCK:
+        if _MODELS_WARM:
+            return
+        for loader in (_load_spacy_model, _train_classifier):
+            try:
+                loader()
+            except Exception as exc:  # Each analyzer already has a fallback.
+                print(f"Batch warm-up: {loader.__name__} unavailable ({type(exc).__name__})")
+        _MODELS_WARM = True
+
+
+def _display_name(filename, index):
+    """Short, sanitized label for the UI; never used as a filesystem path."""
+    safe = secure_filename(filename or "") or f"screenshot-{index + 1}"
+    return safe[:80]
+
+
+def _has_allowed_extension(filename):
+    return "." in (filename or "") and filename.rsplit(".", 1)[1].lower() in ALLOWED_IMAGE_EXTENSIONS
+
+
+def _public_error(exc):
+    """Error text safe for the browser: no stack traces, paths or OCR text."""
+    if isinstance(exc, ValueError):
+        return str(exc) or "The screenshot could not be processed."
+    if isinstance(exc, RuntimeError) and str(exc).startswith("No OCR engine"):
+        return "No text could be extracted from this screenshot."
+    return "Analysis failed for this screenshot."
+
+
+def _update_job(job, **fields):
+    with _BATCH_LOCK:
+        job.update(fields)
+
+
+def _scan_summary(scan):
+    counts = OrderedDict()
+    for finding in scan["findings"]:
+        counts[finding["type"]] = counts.get(finding["type"], 0) + 1
+    risk = scan["risk"]
+    ocr = scan["context"].get("ocr", {}) or {}
+    return {
+        "risk_level": risk.get("risk_level"),
+        "risk_color": risk.get("color"),
+        "original_score": risk.get("original_score"),
+        "current_score": risk.get("current_score"),
+        "finding_count": len(scan["findings"]),
+        # Types and counts only: finding values stay out of the status JSON.
+        "finding_types": [{"type": key, "count": value} for key, value in counts.items()],
+        "ocr_label": ocr.get("label"),
+        "ocr_mode": ocr.get("mode"),
+        "tesseract_confidence": ocr.get("tesseract_confidence"),
+        "easyocr_fallback": ocr.get("easyocr_fallback_triggered"),
+        "total_scan_time": ocr.get("total_scan_time"),
+    }
+
+
+def _run_batch_job(batch_id, job, image_bytes, ocr_mode):
+    """Worker: one screenshot through the complete existing pipeline.
+
+    All pipeline state (image, variants, OCR, findings, risk, rendered PNGs)
+    is created inside this call and stored under a fresh scan UUID. A failure
+    is recorded on this job only.
+    """
+    started = time.perf_counter()
+    _update_job(job, status="processing", stage="decoding", started_at=time.time())
+    try:
+        _ensure_models_warm()
+        image = decode_image(image_bytes)
+        extracted, findings, risk, context = analyze_image(
+            image, ocr_mode, progress=lambda stage: _update_job(job, stage=stage)
+        )
+        _update_job(job, stage="rendering")
+        scan = {
+            "image": image,
+            "extracted": extracted,
+            "findings": findings,
+            "risk": risk,
+            "context": context,
+            "batch_id": batch_id,
+        }
+        # Render before publishing so the scan is never visible half-built.
+        _refresh_rendered_images(scan, [])
+        scan_id = _store_scan(scan)
+        _update_job(
+            job, status="completed", stage="completed", scan_id=scan_id,
+            summary=_scan_summary(scan), elapsed=round(time.perf_counter() - started, 3),
+            finished_at=time.time(),
+        )
+    except Exception as exc:
+        # Log only the exception type: messages can contain OCR fragments.
+        print(f"Batch job failed: batch={batch_id[:8]} job={job['index'] + 1} error={type(exc).__name__}")
+        _update_job(
+            job, status="failed", stage="failed", error=_public_error(exc),
+            elapsed=round(time.perf_counter() - started, 3), finished_at=time.time(),
+        )
+
+
+def _start_batch(files, ocr_mode):
+    batch_id = str(uuid.uuid4())
+    now = time.time()
+    batch = {"ocr_mode": ocr_mode, "jobs": [], "created": now, "touched": now}
+    pending = []
+    for index, uploaded in enumerate(files):
+        job = {
+            "job_id": str(uuid.uuid4()), "index": index,
+            "name": _display_name(uploaded.filename, index),
+            "status": "queued", "stage": "queued", "error": None,
+            "scan_id": None, "summary": None, "elapsed": None,
+        }
+        batch["jobs"].append(job)
+        # Validation failures are isolated to this screenshot's job.
+        if not _has_allowed_extension(uploaded.filename):
+            job.update(status="failed", stage="failed", error="Unsupported file type.")
+            continue
+        image_bytes = uploaded.read(MAX_UPLOAD_FILE_BYTES + 1)
+        if not image_bytes:
+            job.update(status="failed", stage="failed", error="The uploaded image is empty.")
+        elif len(image_bytes) > MAX_UPLOAD_FILE_BYTES:
+            job.update(status="failed", stage="failed", error="The screenshot exceeds the file size limit.")
+        else:
+            pending.append((job, image_bytes))
+
+    with _BATCH_LOCK:
+        _BATCHES[batch_id] = batch
+        _BATCHES.move_to_end(batch_id)
+    _cleanup_batches()
+
+    executor = _get_batch_executor()
+    for job, image_bytes in pending:
+        executor.submit(_run_batch_job, batch_id, job, image_bytes, ocr_mode)
+    return batch_id
+
+
+def _get_batch(batch_id):
+    try:
+        uuid.UUID(batch_id)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    with _BATCH_LOCK:
+        batch = _BATCHES.get(batch_id)
+        if batch:
+            batch["touched"] = time.time()
+        return batch
+
+
+def _public_job(job):
+    return {
+        key: job.get(key)
+        for key in ("job_id", "index", "name", "status", "stage", "error", "scan_id", "summary", "elapsed")
+    }
+
+
+def _no_store(response):
+    response.headers["Cache-Control"] = "no-store, private, max-age=0"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.after_request
+def restrict_framing(response):
+    # The batch reviewer frames /scan/<id>?embed=1 from the same origin only.
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    return response
 
 
 @app.route("/")
 def home():
     enabled_rules = load_rules()
-    return render_template("index.html", custom_rule_labels=[rule.get("label") for rule in enabled_rules])
+    return render_template(
+        "index.html",
+        custom_rule_labels=[rule.get("label") for rule in enabled_rules],
+        max_batch_files=MAX_BATCH_FILES,
+    )
 
 
 @app.route("/upload", methods=["POST"])
 def upload():
+    files = [item for item in request.files.getlist("screenshot") if item and item.filename]
+    if len(files) > MAX_BATCH_FILES:
+        return render_template(
+            "error.html", title="Too many screenshots",
+            message=f"Select up to {MAX_BATCH_FILES} screenshots per batch.",
+        ), 400
+    if len(files) > 1:
+        batch_id = _start_batch(files, request.form.get("ocr_mode", "lite"))
+        return redirect(url_for("batch_view", batch_id=batch_id), code=303)
+
+    # Single screenshot: original synchronous flow.
     uploaded = request.files.get("screenshot")
     if not uploaded:
         return "No file uploaded!", 400
-    image_bytes = uploaded.read()
+    image_bytes = uploaded.read(MAX_UPLOAD_FILE_BYTES + 1)
     if not image_bytes:
         return "The uploaded image is empty.", 400
+    if len(image_bytes) > MAX_UPLOAD_FILE_BYTES:
+        return "The uploaded image exceeds the file size limit.", 413
 
     try:
         image = decode_image(image_bytes)
@@ -252,7 +519,53 @@ def redact():
 
     with _SCAN_LOCK:
         _refresh_rendered_images(scan, selected)
-    return _render_scan(scan_id, scan)
+    return _render_scan(scan_id, scan, embed=request.form.get("embed") == "1")
+
+
+@app.route("/batch/<batch_id>")
+def batch_view(batch_id):
+    batch = _get_batch(batch_id)
+    if not batch:
+        return render_template(
+            "error.html", title="Batch expired",
+            message="This batch has expired. Please upload the screenshots again.",
+        ), 410
+    with _BATCH_LOCK:
+        jobs = [_public_job(job) for job in batch["jobs"]]
+    return _no_store(make_response(render_template(
+        "batch.html", batch_id=batch_id, jobs=jobs, ocr_mode=batch["ocr_mode"],
+    )))
+
+
+@app.route("/batch/<batch_id>/status")
+def batch_status(batch_id):
+    batch = _get_batch(batch_id)
+    if not batch:
+        return _no_store(jsonify({"error": "Batch expired"})), 410
+    with _BATCH_LOCK:
+        jobs = [_public_job(job) for job in batch["jobs"]]
+    done = all(job["status"] in {"completed", "failed"} for job in jobs)
+    return _no_store(jsonify({
+        "batch_id": batch_id,
+        "ocr_mode": batch["ocr_mode"],
+        "total": len(jobs),
+        "completed": sum(job["status"] == "completed" for job in jobs),
+        "failed": sum(job["status"] == "failed" for job in jobs),
+        "done": done,
+        "jobs": jobs,
+    }))
+
+
+@app.route("/scan/<scan_id>")
+def scan_review(scan_id):
+    scan = _get_scan(scan_id)
+    if not scan:
+        return render_template(
+            "error.html", title="Scan expired",
+            message="This private scan has expired. Please upload the screenshot again.",
+        ), 410
+    # embed=1: the batch reviewer shows this page inside its viewer frame.
+    return _render_scan(scan_id, scan, embed=request.args.get("embed") == "1")
 
 
 @app.route("/scan/<scan_id>/preview")

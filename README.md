@@ -90,6 +90,35 @@ CTRL + C
 
 Then close the window. All in-memory scans are removed when the program stops.
 
+## Scan several screenshots at once
+
+On the homepage, select multiple screenshots in the file picker (Ctrl+click or
+Shift+click) and click **Start Processing**. Selecting one screenshot keeps the
+original single-scan flow.
+
+Each screenshot becomes an independent job with its own scan ID and runs
+through the full pipeline (preprocessing, OCR, detection, resolution, risk,
+highlighting) on a small background thread pool. You review one screenshot at
+a time, in upload order, with **Previous / Next**: the normal result view
+(highlights, click-to-redact, Redact All, Download) is shown for the current
+screenshot while the rest keep processing in the background. Screenshots that
+finished while you were reviewing open instantly; one still in progress shows
+a loading state and appears automatically when ready. A failed screenshot
+shows its own error and does not stop the others.
+
+Settings (environment variables):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SNAPSECURE_MAX_BATCH_FILES` | `10` | Screenshots per batch (capped at `SNAPSECURE_MAX_SCANS`) |
+| `SNAPSECURE_BATCH_WORKERS` | `min(4, CPU cores)`, at least 2 | Screenshots processed at the same time |
+| `SNAPSECURE_MAX_FILE_MB` | `15` | Size limit per screenshot |
+| `SNAPSECURE_MAX_REQUEST_MB` | `60` | Size limit for the whole upload |
+
+Tesseract can also start its own internal threads. If a batch is slower than
+expected on your PC, try setting `OMP_THREAD_LIMIT=1` before starting the app,
+then compare with `python scripts\benchmark_batch.py 5`.
+
 ## Add a custom sensitive-data type
 
 1. Start SnapSecure.
@@ -198,4 +227,4 @@ If the `tests/` folder is present in your development copy, use:
 python -m unittest discover -s tests -v
 ```
 
-The tests cover privacy-safe uploads, duplicate resolution, email repair, heading-based detection, custom rules, and risk reduction.
+The tests cover multi-screenshot batches (isolation, concurrency, per-image errors), privacy-safe uploads, duplicate resolution, email repair, heading-based detection, custom rules, and risk reduction.

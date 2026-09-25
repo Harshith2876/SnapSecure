@@ -497,18 +497,33 @@
                 max-height: calc(65vh - 32px);
             }
         }
+
+        /* Embedded in the batch reviewer (iframe): page chrome is provided by the parent. */
+        body.embedded { min-height: 0; background: transparent; }
+        body.embedded::before { display: none; }
+        body.embedded .page { width: 100%; padding: 0; }
+        body.embedded .sidebar { position: static; }
     </style>
 </head>
-<body>
+<body{% if embed %} class="embedded"{% endif %}>
     {% set risk_class = risk['risk_level'].lower().replace(' ', '') %}
     <main class="page">
+        {% if not embed %}
         <div class="topbar">
             <div class="brand">
                 <span class="brand-mark"></span>
                 <h1>SnapSecure Results</h1>
             </div>
+            {% if batch_id %}
+            <span style="display: flex; gap: 18px; flex-wrap: wrap;">
+                <a class="back-link" href="{{ url_for('batch_view', batch_id=batch_id) }}">Back to batch results</a>
+                <a class="back-link" href="/">Analyze another screenshot</a>
+            </span>
+            {% else %}
             <a class="back-link" href="/">Analyze another screenshot</a>
+            {% endif %}
         </div>
+        {% endif %}
 
         <section class="layout">
             <aside class="panel sidebar">
@@ -539,6 +554,7 @@
                         <form action="/redact" method="POST">
                             <input type="hidden" name="scan_id" value="{{ scan_id }}">
                             <input type="hidden" name="action" value="all">
+                            {% if embed %}<input type="hidden" name="embed" value="1">{% endif %}
                             {% for index in selected_indices %}
                                 <input type="hidden" name="selected_indices" value="{{ index }}">
                             {% endfor %}
@@ -550,6 +566,7 @@
                         <form action="/redact" method="POST">
                             <input type="hidden" name="scan_id" value="{{ scan_id }}">
                             <input type="hidden" name="action" value="clear">
+                            {% if embed %}<input type="hidden" name="embed" value="1">{% endif %}
                             <button class="btn-danger" type="submit">Clear All Redactions</button>
                         </form>
                     </div>
@@ -558,6 +575,7 @@
                         <input type="hidden" name="scan_id" value="{{ scan_id }}">
                         <input type="hidden" name="action" value="single">
                         <input type="hidden" name="finding_index" id="redactFindingIndex" value="">
+                        {% if embed %}<input type="hidden" name="embed" value="1">{% endif %}
                         {% for index in selected_indices %}
                             <input type="hidden" name="selected_indices" value="{{ index }}">
                         {% endfor %}
@@ -619,9 +637,11 @@
                         <input type="hidden" name="scan_id" value="{{ scan_id }}">
                         <button class="btn-secondary" type="submit">Download Redacted Output</button>
                     </form>
+                    {% if not embed %}
                     <form action="/" method="GET">
                         <button class="btn-secondary" type="submit">Start A New Scan</button>
                     </form>
+                    {% endif %}
                 </div>
             </section>
         </section>
@@ -674,6 +694,14 @@
                     indexInput.name = 'finding_index';
                     indexInput.value = findingIndex;
                     dynamicForm.appendChild(indexInput);
+
+                    {% if embed %}
+                    const embedInput = document.createElement('input');
+                    embedInput.type = 'hidden';
+                    embedInput.name = 'embed';
+                    embedInput.value = '1';
+                    dynamicForm.appendChild(embedInput);
+                    {% endif %}
 
                     {% for index in selected_indices %}
                     const selInput{{ loop.index0 }} = document.createElement('input');

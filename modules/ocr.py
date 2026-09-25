@@ -14,6 +14,11 @@ from pytesseract import Output
 _EASYOCR_READER = None
 _EASYOCR_ERROR = None
 _EASYOCR_LOCK = threading.Lock()
+# The single shared EasyOCR/PyTorch reader is not documented as safe for
+# simultaneous readtext() calls. Batch scans run in worker threads, so EasyOCR
+# inference is serialized here while Tesseract calls (separate processes)
+# still run concurrently.
+_EASYOCR_INFER_LOCK = threading.Lock()
 
 # Confidence (0-100, same scale pytesseract reports) below which Lite Scan
 # falls back to EasyOCR. Configurable without a code change; tune this
@@ -180,7 +185,9 @@ def _easyocr_items(reader, variant, confidence_floor=0.32):
     image = variant["image"]
     scale = variant.get("scale", 1.0)
     results = []
-    for index, result in enumerate(reader.readtext(image, detail=1, paragraph=False)):
+    with _EASYOCR_INFER_LOCK:
+        raw_results = reader.readtext(image, detail=1, paragraph=False)
+    for index, result in enumerate(raw_results):
         if len(result) != 3:
             continue
         bbox, raw_text, confidence = result

@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SnapSecure Review</title>
+    <style>
+        :root {
+            --panel: rgba(11, 15, 23, 0.9);
+            --border: rgba(117, 138, 175, 0.18);
+            --text: #eef4ff;
+            --muted: #92a2c1;
+            --accent: #69f0c7;
+            --red: #ff5e87;
+            --shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+            color: var(--text);
+            background:
+                radial-gradient(circle at top left, rgba(116, 180, 255, 0.16), transparent 24%),
+                radial-gradient(circle at top right, rgba(105, 240, 199, 0.11), transparent 22%),
+                linear-gradient(180deg, #04060a 0%, #05070c 44%, #03050a 100%);
+        }
+
+        .page { width: min(1380px, calc(100% - 28px)); margin: 0 auto; padding: 24px 0 36px; }
+
+        .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+        .brand { display: flex; align-items: center; gap: 14px; }
+        .brand-mark { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 16px rgba(105, 240, 199, 0.9); }
+        .brand h1 { margin: 0; font-size: clamp(1.65rem, 2.5vw, 2.2rem); letter-spacing: -0.04em; }
+        .back-link { color: var(--muted); text-decoration: none; font-weight: 600; }
+        .back-link:hover { color: var(--text); }
+
+        .reviewbar {
+            display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+            padding: 14px 18px; margin-bottom: 18px; border-radius: 20px;
+            border: 1px solid var(--border); background: var(--panel);
+        }
+        .current h2 { margin: 0; font-size: 1.2rem; letter-spacing: -0.02em; }
+        .current .name { color: var(--muted); font-size: .88rem; word-break: break-all; }
+
+        .nav { display: flex; align-items: center; gap: 12px; }
+        .nav button {
+            cursor: pointer; border: 1px solid var(--border); border-radius: 14px; padding: 10px 16px;
+            font: inherit; font-weight: 600; color: var(--text); background: rgba(255, 255, 255, 0.06);
+        }
+        .nav button:hover:not(:disabled) { border-color: rgba(105, 240, 199, .5); }
+        .nav button:disabled { opacity: .35; cursor: default; }
+        .nav .position { min-width: 64px; text-align: center; font-weight: 700; }
+
+        .ready { min-width: 170px; color: var(--muted); font-size: .82rem; }
+        .ready .bar { height: 4px; margin-top: 6px; border-radius: 4px; background: rgba(255, 255, 255, .08); overflow: hidden; }
+        .ready .bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s ease; }
+
+        .state {
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+            min-height: 420px; border-radius: 24px; border: 1px solid var(--border);
+            background: var(--panel); box-shadow: var(--shadow); color: var(--muted); text-align: center; padding: 24px;
+        }
+        .state strong { color: var(--text); font-size: 1.1rem; }
+        .state.failed strong { color: var(--red); }
+        .spinner {
+            width: 42px; height: 42px; border-radius: 50%;
+            border: 3px solid rgba(255, 255, 255, .1); border-top-color: var(--accent);
+            animation: spin .9s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        #reviewFrame { display: block; width: 100%; min-height: 420px; border: 0; background: transparent; }
+        [hidden] { display: none !important; }
+    </style>
+</head>
+<body>
+    <main class="page">
+        <div class="topbar">
+            <div class="brand">
+                <span class="brand-mark"></span>
+                <h1>SnapSecure Results</h1>
+            </div>
+            <a class="back-link" href="/">Analyze another screenshot</a>
+        </div>
+
+        <div class="reviewbar">
+            <div class="current">
+                <h2 id="currentTitle">Screenshot 1 of {{ jobs|length }}</h2>
+                <span class="name" id="currentName">{{ jobs[0].name if jobs else '' }}</span>
+            </div>
+            <div class="nav">
+                <button type="button" id="prevButton" disabled>&lsaquo; Previous</button>
+                <span class="position" id="position">1 / {{ jobs|length }}</span>
+                <button type="button" id="nextButton" {% if jobs|length < 2 %}disabled{% endif %}>Next &rsaquo;</button>
+            </div>
+            <div class="ready" aria-live="polite">
+                <span id="readyText">0 of {{ jobs|length }} screenshots processed</span>
+                <div class="bar"><span id="readyBar"></span></div>
+            </div>
+        </div>
+
+        <div class="state" id="processingState">
+            <div class="spinner"></div>
+            <strong>Processing screenshot...</strong>
+            <span>Results appear here automatically.</span>
+        </div>
+        <div class="state failed" id="failedState" hidden>
+            <strong>Unable to process this screenshot.</strong>
+            <span id="failedReason"></span>
+            <span>The other screenshots are not affected. Upload this one again to retry.</span>
+        </div>
+        <!-- The existing SnapSecure review page (highlighting, click-to-redact,
+             redact all / clear, download) for the current screenshot only. -->
+        <iframe id="reviewFrame" title="Screenshot review" hidden></iframe>
+    </main>
+
+    <script>
+        (() => {
+            const statusUrl = {{ url_for('batch_status', batch_id=batch_id)|tojson }};
+            // Upload order; worker completion order never changes it.
+            let jobs = {{ jobs|tojson }};
+            let current = 0;
+            let shownKey = null;      // what the stage currently shows
+            let polling = true;
+
+            const $ = (id) => document.getElementById(id);
+            const frame = $('reviewFrame');
+
+            function showOnly(element) {
+                for (const el of [$('processingState'), $('failedState'), frame]) el.hidden = el !== element;
+            }
+
+            function render() {
+                const job = jobs[current];
+                const total = jobs.length;
+                $('currentTitle').textContent = `Screenshot ${current + 1} of ${total}`;
+                $('currentName').textContent = job.name;
+                $('position').textContent = `${current + 1} / ${total}`;
+                $('prevButton').disabled = current === 0;
+                $('nextButton').disabled = current === total - 1;
+
+                const processed = jobs.filter((j) => j.status === 'completed' || j.status === 'failed').length;
+                $('readyText').textContent = `${processed} of ${total} screenshots processed`;
+                $('readyBar').style.width = `${Math.round((processed / total) * 100)}%`;
+
+                if (job.status === 'completed') {
+                    const key = `scan:${job.scan_id}`;
+                    if (shownKey !== key) {
+                        shownKey = key;
+                        frame.src = `/scan/${encodeURIComponent(job.scan_id)}?embed=1`;
+                    }
+                    showOnly(frame);
+                } else if (job.status === 'failed') {
+                    shownKey = `failed:${job.job_id}`;
+                    $('failedReason').textContent = job.error || '';
+                    showOnly($('failedState'));
+                } else {
+                    shownKey = `pending:${job.job_id}`;
+                    showOnly($('processingState'));
+                }
+            }
+
+            function go(delta) {
+                const next = current + delta;
+                if (next < 0 || next >= jobs.length) return;
+                current = next;
+                render();
+            }
+
+            // Fit the frame to the review page so the whole page scrolls as one.
+            let observer = null;
+            frame.addEventListener('load', () => {
+                const doc = frame.contentDocument;
+                if (!doc || !doc.body) return;
+                const fit = () => { frame.style.height = `${doc.documentElement.scrollHeight}px`; };
+                fit();
+                if (observer) observer.disconnect();
+                observer = new ResizeObserver(fit);
+                observer.observe(doc.body);
+            });
+
+            $('prevButton').addEventListener('click', () => go(-1));
+            $('nextButton').addEventListener('click', () => go(1));
+            document.addEventListener('keydown', (event) => {
+                if (event.target.closest('input, textarea, select')) return;
+                if (event.key === 'ArrowLeft') go(-1);
+                if (event.key === 'ArrowRight') go(1);
+            });
+
+            async function poll() {
+                try {
+                    const response = await fetch(statusUrl, { cache: 'no-store' });
+                    if (response.status === 410) {
+                        polling = false;
+                        $('failedReason').textContent = 'This batch has expired. Please upload the screenshots again.';
+                        showOnly($('failedState'));
+                        return;
+                    }
+                    const data = await response.json();
+                    jobs = data.jobs;
+                    render();
+                    polling = !data.done;
+                } catch (err) {
+                    // Transient network error: keep polling.
+                }
+                if (polling) setTimeout(poll, 1000);
+            }
+
+            render();
+            poll();
+        })();
+    </script>
+</body>
+</html>

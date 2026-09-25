@@ -1,4 +1,5 @@
 import re
+import threading
 from functools import lru_cache
 
 
@@ -58,6 +59,12 @@ def _append_unique(findings, finding_type, value, source="nlp", confidence=0.72)
         )
 
 
+# Batch scans call analyze_nlp() from several worker threads. The shared spaCy
+# pipeline is not guaranteed to be thread-safe, and NER on OCR text is short,
+# so calls into it are serialized.
+_SPACY_LOCK = threading.Lock()
+
+
 @lru_cache(maxsize=1)
 def _load_spacy_model():
     try:
@@ -111,7 +118,8 @@ def _spacy_entities(text):
         "DATE": "NLP Date",
     }
 
-    doc = nlp(text)
+    with _SPACY_LOCK:
+        doc = nlp(text)
     for entity in doc.ents:
         finding_type = entity_type_map.get(entity.label_)
         if not finding_type:

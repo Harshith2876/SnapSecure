@@ -237,6 +237,18 @@
 
         .settings-link { color: var(--accent); text-decoration: none; font-weight: 700; }
 
+        .selected-files {
+            margin: 12px 0 0;
+            padding-left: 22px;
+            color: var(--text);
+            font-size: .86rem;
+            line-height: 1.6;
+            word-break: break-all;
+        }
+
+        .selected-note { display: block; margin-top: 8px; color: var(--muted); font-size: .84rem; }
+        .selected-note.error { color: #ff7a9a; }
+
         button:hover {
             transform: translateY(-1px);
             box-shadow: 0 16px 40px rgba(105, 240, 199, 0.28);
@@ -327,16 +339,18 @@
             </div>
 
             <aside class="upload-card">
-                <h2>Scan A Screenshot</h2>
-                <p>Upload an image to start the analysis and move into highlight and redaction review.</p>
-                <form action="/upload" method="POST" enctype="multipart/form-data">
+                <h2>Scan Screenshots</h2>
+                <p>Upload one screenshot, or select several at once (up to {{ max_batch_files }}) to analyze them together.</p>
+                <form id="uploadForm" action="/upload" method="POST" enctype="multipart/form-data">
                     <label class="file-zone">
-                        <span class="file-zone-title">Choose Screenshot</span>
-                        <input type="file" name="screenshot" accept="image/*" required>
+                        <span class="file-zone-title">Choose Screenshots</span>
+                        <input id="screenshotInput" type="file" name="screenshot" accept="image/*" multiple required>
                         <small>
                             Best results come from clear screenshots with visible field labels such as
                             phone number, transaction ID, password, email, UPI ID, or account data.
                         </small>
+                        <ol class="selected-files" id="selectedFiles" hidden></ol>
+                        <span class="selected-note" id="selectedNote"></span>
                     </label>
                     <label class="mode-select">
                         OCR mode
@@ -345,7 +359,7 @@
                             <option value="deep">Deep Scan (thorough, slower)</option>
                         </select>
                     </label>
-                    <button type="submit">Analyze Screenshot</button>
+                    <button type="submit" id="submitButton">Analyze Screenshot</button>
                 </form>
             </aside>
         </section>
@@ -365,5 +379,49 @@
             </article>
         </section>
     </main>
+    <script>
+        (() => {
+            const maxFiles = {{ max_batch_files|tojson }};
+            const input = document.getElementById('screenshotInput');
+            const list = document.getElementById('selectedFiles');
+            const note = document.getElementById('selectedNote');
+            const button = document.getElementById('submitButton');
+            const form = document.getElementById('uploadForm');
+
+            function refresh() {
+                const files = Array.from(input.files || []);
+                list.replaceChildren();
+                files.forEach((file) => {
+                    const item = document.createElement('li');
+                    item.textContent = file.name;
+                    list.appendChild(item);
+                });
+                list.hidden = files.length === 0;
+                note.classList.remove('error');
+                if (files.length > maxFiles) {
+                    note.textContent = `Select up to ${maxFiles} screenshots per batch.`;
+                    note.classList.add('error');
+                } else {
+                    note.textContent = files.length > 1 ? `${files.length} screenshots selected` : '';
+                }
+                button.textContent = files.length > 1
+                    ? `Start Processing (${files.length} screenshots)`
+                    : 'Analyze Screenshot';
+            }
+
+            input.addEventListener('change', refresh);
+            form.addEventListener('submit', (event) => {
+                if ((input.files || []).length > maxFiles) {
+                    event.preventDefault();
+                    refresh();
+                    return;
+                }
+                button.disabled = true;
+                button.textContent = 'Uploading...';
+            });
+            // Restore the button if the page is shown again from the back/forward cache.
+            window.addEventListener('pageshow', () => { button.disabled = false; refresh(); });
+        })();
+    </script>
 </body>
 </html>
