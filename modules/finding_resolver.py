@@ -10,12 +10,39 @@ PRIORITY_ORDER = [
     "Password", "OTP", "Credit Card", "Aadhaar Number", "PAN Number",
     "Passport Number", "GST Number", "UPI ID", "Email", "Phone Number",
     "Bank Account Number", "IFSC Code", "Transaction ID", "Available Balance",
-    "Transaction Amount", "Custom Rule", "NLP Person Name", "NLP Address",
-    "NLP Organization", "ML Sensitive Context",
+    "Transaction Amount", "Date of Birth", "Custom Rule", "CV Signature",
+    "NLP Person Name", "NLP Address", "NLP Organization", "ML Sensitive Context",
 ]
 PRIORITIES = {
     finding_type: len(PRIORITY_ORDER) - index
     for index, finding_type in enumerate(PRIORITY_ORDER)
+}
+
+SOURCE_PRIORITY = {
+    "rules": 50,
+    "regex": 50,
+    "custom": 50,
+    "layout": 50,
+    "layout_detector": 50,
+    "cv_signature": 40,
+    "signature": 40,
+    "cv": 40,
+    "heuristic_address": 30,
+    "address_heuristic": 30,
+    "nlp": 20,
+    "spacy": 20,
+    "nlp-greeting": 20,
+    "nlp-fallback": 15,
+    "ml": 10,
+    "ml_context": 10,
+    "ml_classifier": 10,
+}
+
+GRANULAR_TYPES = {
+    "Password", "OTP", "Credit Card", "Aadhaar Number", "PAN Number",
+    "Passport Number", "GST Number", "UPI ID", "Email", "Phone Number",
+    "Bank Account Number", "IFSC Code", "Transaction ID", "Available Balance",
+    "Transaction Amount", "Date of Birth", "CV Signature",
 }
 
 
@@ -41,6 +68,15 @@ def _priority(finding):
     return PRIORITIES.get(finding_type, 1)
 
 
+def _source_priority(finding):
+    sources = finding.get("sources", [])
+    if not sources and finding.get("source"):
+        sources = [finding["source"]]
+    if not sources:
+        return SOURCE_PRIORITY.get("rules", 50)
+    return max(SOURCE_PRIORITY.get(str(s).lower(), 25) for s in sources)
+
+
 def _rect(bbox):
     return (
         min(point[0] for point in bbox), min(point[1] for point in bbox),
@@ -48,16 +84,27 @@ def _rect(bbox):
     )
 
 
-def _overlap(first, second):
-    ax1, ay1, ax2, ay2 = _rect(first)
-    bx1, by1, bx2, by2 = _rect(second)
-    intersection = max(0, min(ax2, bx2) - max(ax1, bx1)) * max(
-        0, min(ay2, by2) - max(ay1, by1)
-    )
+def _calculate_spatial_metrics(bbox_a, bbox_b):
+    ax1, ay1, ax2, ay2 = _rect(bbox_a)
+    bx1, by1, bx2, by2 = _rect(bbox_b)
+
+    inter_w = max(0, min(ax2, bx2) - max(ax1, bx1))
+    inter_h = max(0, min(ay2, by2) - max(ay1, by1))
+    intersection = inter_w * inter_h
+
     area_a = max(1, (ax2 - ax1) * (ay2 - ay1))
     area_b = max(1, (bx2 - bx1) * (by2 - by1))
     union = area_a + area_b - intersection
-    return intersection / max(1, union), intersection / max(1, min(area_a, area_b))
+
+    iou = intersection / max(1, union)
+    ioa_a = intersection / area_a
+    ioa_b = intersection / area_b
+    return iou, ioa_a, ioa_b, area_a, area_b
+
+
+def _overlap(first, second):
+    iou, ioa_a, ioa_b, _, _ = _calculate_spatial_metrics(first, second)
+    return iou, max(ioa_a, ioa_b)
 
 
 def _is_layout_finding(finding):
@@ -124,6 +171,12 @@ def _choose_preferred(first, second):
     if first["type"] == second["type"] == "Email":
         return first if _email_quality(first) >= _email_quality(second) else second
 
+    # Source Priority: REGEX > CV_SIGNATURE > HEURISTIC_ADDRESS > NER > ML
+    first_src = _source_priority(first)
+    second_src = _source_priority(second)
+    if first_src != second_src:
+        return first if first_src > second_src else second
+
     first_priority = _priority(first)
     second_priority = _priority(second)
     if first_priority != second_priority:
@@ -133,6 +186,11 @@ def _choose_preferred(first, second):
     second_confidence = float(second.get("confidence", 0) or 0)
     if first_confidence != second_confidence:
         return first if first_confidence > second_confidence else second
+
+    first_raw_len = len(str(first.get("value", "")).strip())
+    second_raw_len = len(str(second.get("value", "")).strip())
+    if first_raw_len != second_raw_len:
+        return first if first_raw_len > second_raw_len else second
 
     first_length = len(normalize_finding_value(first.get("value")))
     second_length = len(normalize_finding_value(second.get("value")))
@@ -169,8 +227,8 @@ def _are_duplicates(first, second):
 
     boxes_overlap = False
     if first.get("bbox") and second.get("bbox"):
-        iou, containment = _overlap(first["bbox"], second["bbox"])
-        boxes_overlap = iou >= 0.45 or containment >= 0.78
+        iou, ioa_a, ioa_b, _, _ = _calculate_spatial_metrics(first["bbox"], second["bbox"])
+        boxes_overlap = iou >= 0.50 or ioa_a >= 0.85 or ioa_b >= 0.85
 
     if first["type"] == second["type"] == "Email":
         return _same_email_family(first["value"], second["value"]) and (
@@ -188,6 +246,47 @@ def _are_duplicates(first, second):
     if boxes_overlap and "ML Sensitive Context" in {first["type"], second["type"]}:
         return True
     return False
+
+
+def _suppress_macro_containment(findings):
+    """Suppress broad macro containers (IoA >= 0.75) that swallow granular micro boxes."""
+    if len(findings) <= 1:
+        return findings
+
+    suppressed_indices = set()
+    for i, a in enumerate(findings):
+        if not a.get("bbox") or i in suppressed_indices:
+            continue
+        for j, b in enumerate(findings):
+            if i == j or not b.get("bbox") or j in suppressed_indices:
+                continue
+
+            iou, ioa_a, ioa_b, area_a, area_b = _calculate_spatial_metrics(a["bbox"], b["bbox"])
+
+            # If B is inside A (IoA_B >= 0.75) and A is larger
+            if ioa_b >= 0.75 and area_a >= 1.30 * area_b:
+                b_is_granular = b["type"] in GRANULAR_TYPES
+                a_is_macro = (
+                    a["type"] in {"ML Sensitive Context", "Transaction ID"}
+                    or _source_priority(a) < _source_priority(b)
+                    or len(normalize_finding_value(a.get("value", ""))) > len(normalize_finding_value(b.get("value", ""))) * 1.5
+                )
+                if b_is_granular or a_is_macro:
+                    suppressed_indices.add(i)
+                    break
+
+            # Symmetrically if A is inside B (IoA_A >= 0.75) and B is larger
+            elif ioa_a >= 0.75 and area_b >= 1.30 * area_a:
+                a_is_granular = a["type"] in GRANULAR_TYPES
+                b_is_macro = (
+                    b["type"] in {"ML Sensitive Context", "Transaction ID"}
+                    or _source_priority(b) < _source_priority(a)
+                    or len(normalize_finding_value(b.get("value", ""))) > len(normalize_finding_value(a.get("value", ""))) * 1.5
+                )
+                if a_is_granular or b_is_macro:
+                    suppressed_indices.add(j)
+
+    return [f for idx, f in enumerate(findings) if idx not in suppressed_indices]
 
 
 def resolve_findings(findings, extracted=None, debug=False):
@@ -230,6 +329,8 @@ def resolve_findings(findings, extracted=None, debug=False):
         )
         resolved[duplicate_index] = preferred
         removed.append(candidate if preferred.get("value") == existing.get("value") else existing)
+
+    resolved = _suppress_macro_containment(resolved)
 
     if debug:
         print(f"Raw findings: {len(findings or [])}")

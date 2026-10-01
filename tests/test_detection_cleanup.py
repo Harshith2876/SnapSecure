@@ -96,6 +96,58 @@ class DetectionCleanupTests(unittest.TestCase):
         normalized = [normalize_finding_value(item["value"]) for item in final]
         self.assertEqual(len(normalized), len(set(normalized)))
 
+    def test_macro_containment_suppression(self):
+        # Macro container: a full line match [0, 0] to [500, 30]
+        macro_line = {
+            "type": "ML Sensitive Context",
+            "value": "Paid INR 5,000 to merchant on 15/08/2023",
+            "bbox": [[0, 0], [500, 0], [500, 30], [0, 30]],
+            "source": "ml_classifier",
+            "confidence": 0.8,
+        }
+        # Granular micro box 1: INR 5,000 [50, 0] to [150, 30] inside macro
+        micro_amount = {
+            "type": "Transaction Amount",
+            "value": "INR 5,000",
+            "bbox": [[50, 0], [150, 0], [150, 30], [50, 30]],
+            "source": "rules",
+            "confidence": 0.95,
+        }
+        # Granular micro box 2: Date 15/08/2023 [300, 0] to [420, 30] inside macro
+        micro_date = {
+            "type": "Date of Birth",
+            "value": "15/08/2023",
+            "bbox": [[300, 0], [420, 0], [420, 30], [300, 30]],
+            "source": "rules",
+            "confidence": 0.95,
+        }
+        resolved = resolve_findings([macro_line, micro_amount, micro_date])
+        types = {f["type"] for f in resolved}
+        self.assertIn("Transaction Amount", types)
+        self.assertIn("Date of Birth", types)
+        self.assertNotIn("ML Sensitive Context", types)
+
+    def test_source_priority_hierarchy(self):
+        # High IoU overlap between regex detection and NER detection
+        box = [[100, 100], [200, 100], [200, 130], [100, 130]]
+        regex_finding = {
+            "type": "UPI ID",
+            "value": "user@okaxis",
+            "bbox": box,
+            "source": "regex",
+            "confidence": 0.85,
+        }
+        nlp_finding = {
+            "type": "NLP Organization",
+            "value": "user@okaxis",
+            "bbox": box,
+            "source": "nlp",
+            "confidence": 0.90,
+        }
+        resolved = resolve_findings([regex_finding, nlp_finding])
+        self.assertEqual(1, len(resolved))
+        self.assertEqual("UPI ID", resolved[0]["type"])
+
 
 if __name__ == "__main__":
     unittest.main()
