@@ -8,7 +8,19 @@ IGNORED_NLP_HEADINGS = {
     "current balance", "account balance", "aadhaar", "aadhaar number",
     "pan", "pan number", "email", "email id", "credit card",
     "debit card", "card number", "nlp organization", "nlp person name",
+    "name", "full name", "father name", "customer", "customer name",
 }
+
+
+def _normalize_title_case_for_ner(text):
+    """Convert ALL CAPS words (>=2 chars) to Title Case to drastically improve NER surname recall."""
+    def _capitalize(match):
+        word = match.group(0)
+        if len(word) >= 2 and word.isupper():
+            return word.capitalize()
+        return word
+
+    return re.sub(r"\b[A-Z]{2,}\b", _capitalize, text or "")
 
 
 def _is_ignored_heading(value):
@@ -16,14 +28,13 @@ def _is_ignored_heading(value):
     normalized = re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
     if normalized in IGNORED_NLP_HEADINGS:
         return True
-    # Also ignore OCR text copied from SnapSecure's own highlight labels.
     return any(
         phrase in normalized
         for phrase in ("nlp organization", "nlp person name", "pan number", "credit card")
     )
 
 
-def _append_unique(findings, finding_type, value, source="nlp", confidence=0.72):
+def _append_unique(findings, finding_type, value, source="nlp", confidence=0.72, bbox=None):
     value = " ".join((value or "").split()).strip(" ,;:-")
     value = re.split(
         r"\b(?:and|you\s+can|contact|phone|mobile|email|transaction|upi|pass|password|mail)\b",
@@ -49,19 +60,17 @@ def _append_unique(findings, finding_type, value, source="nlp", confidence=0.72)
             break
 
     if not duplicate:
-        findings.append(
-            {
-                "type": finding_type,
-                "value": value,
-                "source": source,
-                "confidence": confidence,
-            }
-        )
+        item = {
+            "type": finding_type,
+            "value": value,
+            "source": source,
+            "confidence": confidence,
+        }
+        if bbox:
+            item["bbox"] = bbox
+        findings.append(item)
 
 
-# Batch scans call analyze_nlp() from several worker threads. The shared spaCy
-# pipeline is not guaranteed to be thread-safe, and NER on OCR text is short,
-# so calls into it are serialized.
 _SPACY_LOCK = threading.Lock()
 
 
@@ -118,23 +127,29 @@ def _spacy_entities(text):
         "DATE": "NLP Date",
     }
 
-    with _SPACY_LOCK:
-        doc = nlp(text)
-    for entity in doc.ents:
-        finding_type = entity_type_map.get(entity.label_)
-        if not finding_type:
-            continue
-        if _looks_like_bank_or_financial_org(entity.text):
-            finding_type = "NLP Organization"
-        elif finding_type == "NLP Location":
-            window_start = max(0, entity.start_char - 24)
-            window_end = min(len(text), entity.end_char + 24)
-            nearby_text = text[window_start:window_end]
-            if _looks_like_bank_or_financial_org(nearby_text):
+    # Normalize ALL CAPS to Title Case for high NER surname recall
+    normalized_text = _normalize_title_case_for_ner(text)
+
+    try:
+        with _SPACY_LOCK:
+            doc = nlp(normalized_text)
+        for entity in doc.ents:
+            finding_type = entity_type_map.get(entity.label_)
+            if not finding_type:
                 continue
-        if len(entity.text.strip()) < 3:
-            continue
-        _append_unique(findings, finding_type, entity.text, source="spacy", confidence=0.82)
+            if _looks_like_bank_or_financial_org(entity.text):
+                finding_type = "NLP Organization"
+            elif finding_type == "NLP Location":
+                window_start = max(0, entity.start_char - 24)
+                window_end = min(len(normalized_text), entity.end_char + 24)
+                nearby_text = normalized_text[window_start:window_end]
+                if _looks_like_bank_or_financial_org(nearby_text):
+                    continue
+            if len(entity.text.strip()) < 3:
+                continue
+            _append_unique(findings, finding_type, entity.text, source="spacy", confidence=0.82)
+    except Exception:
+        pass
 
     return findings, status
 
@@ -142,10 +157,14 @@ def _spacy_entities(text):
 def _fallback_entities(text):
     findings = []
 
+    # Greeting patterns: "Hi Rahul Kumar", "Dear Priya Sharma", "Hello Amit"
+    for match in re.finditer(r"(?i)\b(?:Hi|Dear|Hello)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", text):
+        _append_unique(findings, "NLP Person Name", match.group(1), source="nlp-greeting", confidence=0.85)
+
     label_patterns = (
         (
             "NLP Person Name",
-            r"\b(?:my\s+name\s+is|name|full name|account holder|customer name|card holder)\b"
+            r"\b(?:my\s+name\s+is|name|full name|father name|a/c holder name|account holder|customer name|card holder)\b"
             r"\s*[:=\-]?\s*("
             r"(?!(?:and|you|can|contact|phone|mobile|email)\b)[A-Za-z][A-Za-z.'-]{1,30}"
             r"(?:\s+(?!(?:and|you|can|contact|phone|mobile|email)\b)[A-Za-z][A-Za-z.'-]{1,30}){0,3}"
@@ -181,16 +200,76 @@ def _fallback_entities(text):
 
     for finding_type, pattern in label_patterns:
         for match in re.finditer(pattern, text, flags=re.IGNORECASE):
-            _append_unique(findings, finding_type, match.group(1), source="nlp-fallback", confidence=0.68)
+            _append_unique(findings, finding_type, match.group(1), source="nlp-fallback", confidence=0.75)
 
     for match in re.finditer(
-        r"\b([A-Za-z][A-Za-z.'-]{1,20}\s+(?:Reddy|Kumar|Sharma|Rao|Naidu|Singh|Patel|Gupta|Charan))\b",
+        r"\b([A-Za-z][A-Za-z.'-]{1,20}\s+(?:Reddy|Kumar|Sharma|Rao|Naidu|Singh|Patel|Gupta|Charan|Verma|Mishra|Yadav))\b",
         text,
         flags=re.IGNORECASE,
     ):
-        _append_unique(findings, "NLP Person Name", match.group(1), source="nlp-fallback", confidence=0.7)
+        _append_unique(findings, "NLP Person Name", match.group(1), source="nlp-fallback", confidence=0.78)
 
     return findings
+
+
+def _expand_name_siblings(findings, extracted):
+    """Sibling expansion: if a PERSON entity is detected, check adjacent capitalized tokens on the same horizontal baseline."""
+    if not extracted or not findings:
+        return findings
+
+    tokens_by_line = {}
+    for tok in extracted:
+        key = tok.get("line_key", (0, 0, 0))
+        tokens_by_line.setdefault(key, []).append(tok)
+    for key in tokens_by_line:
+        tokens_by_line[key].sort(key=lambda item: min(p[0] for p in item["bbox"]))
+
+    expanded_findings = []
+    for finding in findings:
+        if finding["type"] != "NLP Person Name":
+            expanded_findings.append(finding)
+            continue
+
+        val = finding["value"].strip()
+        val_tokens = val.split()
+        if not val_tokens:
+            expanded_findings.append(finding)
+            continue
+
+        expanded = False
+        for key, line_tokens in tokens_by_line.items():
+            for idx, tok in enumerate(line_tokens):
+                if tok["text"].lower().strip(" ,;:-") == val_tokens[-1].lower().strip(" ,;:-"):
+                    if idx + 1 < len(line_tokens):
+                        next_tok = line_tokens[idx + 1]
+                        next_text = next_tok["text"].strip(" ,;:-")
+                        cy1 = (min(p[1] for p in tok["bbox"]) + max(p[1] for p in tok["bbox"])) / 2.0
+                        cy2 = (min(p[1] for p in next_tok["bbox"]) + max(p[1] for p in next_tok["bbox"])) / 2.0
+                        if (
+                            abs(cy1 - cy2) < 10.0
+                            and len(next_text) >= 2
+                            and (next_text[0].isupper() or next_text.isupper())
+                            and not _is_ignored_heading(next_text)
+                            and not any(ch.isdigit() for ch in next_text)
+                        ):
+                            finding = dict(finding)
+                            finding["value"] = f"{val} {next_text}"
+                            if "bbox" in finding and "bbox" in next_tok:
+                                fb = finding["bbox"]
+                                nb = next_tok["bbox"]
+                                nx1 = min(min(p[0] for p in fb), min(p[0] for p in nb))
+                                ny1 = min(min(p[1] for p in fb), min(p[1] for p in nb))
+                                nx2 = max(max(p[0] for p in fb), max(p[0] for p in nb))
+                                ny2 = max(max(p[1] for p in fb), max(p[1] for p in nb))
+                                finding["bbox"] = [[nx1, ny1], [nx2, ny1], [nx2, ny2], [nx1, ny2]]
+                            expanded = True
+                            break
+            if expanded:
+                break
+
+        expanded_findings.append(finding)
+
+    return expanded_findings
 
 
 def analyze_nlp(text, extracted=None):
@@ -205,7 +284,11 @@ def analyze_nlp(text, extracted=None):
             finding["value"],
             source=finding.get("source", "nlp"),
             confidence=finding.get("confidence", 0.7),
+            bbox=finding.get("bbox"),
         )
+
+    if extracted:
+        findings = _expand_name_siblings(findings, extracted)
 
     return {
         "findings": findings,

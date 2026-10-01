@@ -585,4 +585,18 @@ def detect_sensitive_data(text, extracted=None):
     _append_unique(findings, 'Transaction Amount', transaction_amounts)
     _append_unique(findings, 'Available Balance', balance_amounts)
 
+    # Regex Name Anchors (Greetings & Forms)
+    for match in re.finditer(r"(?i)\b(?:Hi|Dear|Hello)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", text):
+        _append_unique(findings, "NLP Person Name", [match.group(1)])
+
+    for match in re.finditer(
+        r"(?i)\b(?:Full\s*Name|Father\s*Name|A/c\s*Holder\s*Name|Account\s*Holder|Card\s*Holder|Customer\s*Name|Name)\s*[:=\-]\s*([A-Za-z][A-Za-z\s.'-]{2,40})",
+        text,
+    ):
+        raw_name = match.group(1).strip(" ,;:-")
+        if not re.search(r"\d", raw_name) and len(raw_name.split()) <= 4:
+            clean_name = " ".join(raw_name.split())
+            if clean_name.lower() not in {"null", "undefined", "true", "false", "name", "full name"}:
+                _append_unique(findings, "NLP Person Name", [clean_name])
+
     return findings
