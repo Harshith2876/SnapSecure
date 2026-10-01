@@ -430,7 +430,6 @@
             box-sizing: border-box;
             transition: background 0.15s ease, box-shadow 0.15s ease;
             pointer-events: auto;
-            z-index: 10;
         }
 
         .finding-overlay:hover {
@@ -615,6 +614,10 @@
                                 {% set y1 = region['bbox'][1] %}
                                 {% set x2 = region['bbox'][2] %}
                                 {% set y2 = region['bbox'][3] %}
+                                {% set box_w = [1, x2 - x1]|max %}
+                                {% set box_h = [1, y2 - y1]|max %}
+                                {% set box_area = box_w * box_h %}
+                                {% set z_idx = [1, 1000 - ((box_area // 100)|int)]|max %}
                                 <div class="finding-overlay{% if is_selected %} redacted{% endif %}"
                                      data-finding-index="{{ region['index'] }}"
                                      data-x1="{{ x1 }}"
@@ -624,7 +627,8 @@
                                      style="left: {{ (x1 / image_width * 100)|round(4) if image_width else 0 }}%;
                                             top: {{ (y1 / image_height * 100)|round(4) if image_height else 0 }}%;
                                             width: {{ (((x2 - x1) / image_width) * 100)|round(4) if image_width else 0 }}%;
-                                            height: {{ (((y2 - y1) / image_height) * 100)|round(4) if image_height else 0 }}%;"
+                                            height: {{ (((y2 - y1) / image_height) * 100)|round(4) if image_height else 0 }}%;
+                                            z-index: {{ z_idx }};"
                                      title="{% if is_selected %}Click to restore {{ region['type'] }}{% else %}Click to redact {{ region['type'] }}{% endif %}: {{ region['value'] }}">
                                 </div>
                             {% endfor %}
@@ -716,11 +720,32 @@
                 }
             }
 
+            document.querySelectorAll('.finding-overlay').forEach((el) => {
+                const x1 = parseFloat(el.getAttribute('data-x1')) || 0;
+                const y1 = parseFloat(el.getAttribute('data-y1')) || 0;
+                const x2 = parseFloat(el.getAttribute('data-x2')) || 0;
+                const y2 = parseFloat(el.getAttribute('data-y2')) || 0;
+                const w = Math.max(1, x2 - x1);
+                const h = Math.max(1, y2 - y1);
+                const area = w * h;
+                el.style.zIndex = 1000 - Math.min(999, Math.floor(area / 100));
+
+                el.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    const idxStr = el.getAttribute('data-finding-index');
+                    if (idxStr !== null) {
+                        triggerRedact(parseInt(idxStr, 10));
+                    }
+                });
+            });
+
             if (overlayContainer) {
                 overlayContainer.addEventListener('click', (e) => {
                     const overlay = e.target.closest('.finding-overlay');
                     if (overlay) {
                         e.stopPropagation();
+                        e.preventDefault();
                         const idxStr = overlay.getAttribute('data-finding-index');
                         if (idxStr !== null) {
                             triggerRedact(parseInt(idxStr, 10));

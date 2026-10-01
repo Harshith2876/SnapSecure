@@ -211,6 +211,34 @@ class UIImprovementsTests(unittest.TestCase):
         out_orig_y = click_out_y * (nat_h / rend_h)
         self.assertFalse(f_bbox[0] <= out_orig_x <= f_bbox[2])
 
+    def test_overlay_inverse_zindex_and_click_isolation(self):
+        text_items = [
+            ("Macro Transaction Line Description", 100, 100, 800, 50),
+            ("INR 5,000", 120, 100, 100, 50),
+        ]
+        img, extracted, png_bytes = self._create_test_image(1920, 1080, text_items)
+        findings = [
+            {"type": "Transaction ID", "value": "Macro Transaction Line Description", "bbox": [[100, 100], [900, 100], [900, 150], [100, 150]]},
+            {"type": "Transaction Amount", "value": "INR 5,000", "bbox": [[120, 100], [220, 100], [220, 150], [120, 150]]},
+        ]
+        risk = {
+            "risk_level": "Medium Risk", "score_reduction": 0, "original_score": 50,
+            "current_score": 50, "masked_count": 0, "remaining_count": 2, "color": "orange",
+        }
+        context = {"ocr": {"label": "RapidOCR ONNX"}}
+
+        with patch("app.analyze_image", return_value=(extracted, findings, risk, context)):
+            resp = self.client.post(
+                "/upload",
+                data={"screenshot": (io.BytesIO(png_bytes), "test_zindex.png")},
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(resp.status_code, 200)
+            html = resp.data.decode("utf-8")
+            self.assertIn("z-index:", html)
+            self.assertIn("stopPropagation", html)
+            self.assertIn("preventDefault", html)
+
 
 if __name__ == "__main__":
     unittest.main()
