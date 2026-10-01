@@ -568,7 +568,7 @@ def _append_contextual_matches(findings, finding_type, pattern, text, group_inde
 def _extract_banking_amounts(lines, text):
     """Detect labelled money on the same line or up to three lines below."""
     amount_pattern = re.compile(
-        r"(?<![/\\A-Za-z0-9])(?P<sign>[+-])?\s*(?P<bracket>\()?\s*(?P<prefix>₹|%|rs\.?|inr|\?|F|R)?\s*"
+        r"(?<![/\\A-Za-z0-9])(?P<sign>[+\-–—])?\s*(?P<bracket>\()?\s*(?P<prefix>₹|%|rs\.?|inr|F|R)?\s*"
         r"(?P<number>[\d,]+(?:\.\d{1,2})?)(?P<close_bracket>\))?(?![/\\A-Za-z0-9])",
         flags=re.IGNORECASE,
     )
@@ -587,7 +587,7 @@ def _extract_banking_amounts(lines, text):
     def normalized_amount(match):
         prefix = match.group("prefix") or ""
         sign = match.group("sign") or ""
-        if prefix in {"%", "?", "F", "R"}:
+        if prefix in {"%", "F", "R"}:
             prefix = "₹"
         elif prefix.lower().startswith("rs"):
             prefix = "Rs."
@@ -736,7 +736,7 @@ def extract_vertical_address_blocks(extracted, text=None):
             avg_conf = sum(l["conf"] for l in block_lines) / len(block_lines)
 
             findings.append({
-                "type": "NLP Address",
+                "type": "ADDRESS",
                 "value": full_text,
                 "bbox": [[box_x1, box_y1], [box_x2, box_y1], [box_x2, box_y2], [box_x1, box_y2]],
                 "confidence": round(avg_conf, 2),
@@ -749,7 +749,7 @@ def extract_vertical_address_blocks(extracted, text=None):
             if ADDRESS_ANCHOR_REGEX.search(clean) and len(clean) >= 10:
                 if not PURE_ANCHOR_LABEL_REGEX.search(clean):
                     findings.append({
-                        "type": "NLP Address",
+                        "type": "ADDRESS",
                         "value": clean,
                         "confidence": 0.75,
                         "source": "heuristic_address",
@@ -806,7 +806,7 @@ def detect_sensitive_data(text, extracted=None):
         findings.extend(extract_vertical_address_blocks(None, text))
 
     # Credit cards (False Positive Fix: Reject strings starting with Order/Txn prefixes)
-    card_pattern = r"(?i)(?<!(?:TXN|ORD|REF|QM|BK)[-\s]?)\b(?:\d[ -]*?){13,16}\b"
+    card_pattern = r"(?i)(?<!(?:TXN|ORD|REF|QM|BK|PZP)[-\s]?)\b(?:\d[ -]*?){13,16}\b"
     card_matches = _find_matches_with_bbox(card_pattern, search_text, token_spans, flags=re.IGNORECASE)
     _append_unique(findings, 'Credit Card', card_matches)
 
@@ -835,9 +835,13 @@ def detect_sensitive_data(text, extracted=None):
     pnr_matches = _find_matches_with_bbox(r'(?i)\bPNR[-\s:]*[A-Z0-9]{6,10}\b', search_text, token_spans, flags=re.IGNORECASE)
     _append_unique(findings, 'PNR', pnr_matches)
 
-    # Order/Booking/Ticket IDs pattern
-    order_matches = _find_matches_with_bbox(r'(?i)\b(?:BK|ORD|QM|TXN|REF)[-\s]*[A-Z0-9]{6,15}\b', search_text, token_spans, flags=re.IGNORECASE)
+    # Order/Booking/Ticket IDs pattern (Strict uppercase prefixes, no (?i))
+    order_matches = _find_matches_with_bbox(r'\b(?:BK|ORD|QM|TXN|REF|PZP)[-\s]*[A-Z0-9]{6,15}\b', search_text, token_spans)
     _append_unique(findings, 'Order ID', order_matches)
+
+    # Masked Account Number pattern (allow * and x without word boundary failure on *)
+    masked_acc_matches = _find_matches_with_bbox(r'(?<![A-Za-z0-9])[xX*]{4,8}\s*\d{3,4}\b', search_text, token_spans)
+    _append_unique(findings, 'Masked Account Number', masked_acc_matches)
 
     # Date of birth pattern (DD/MM/YYYY or DD-MM-YYYY)
     dob_matches = _find_matches_with_bbox(r'\b\d{2}[/-]\d{2}[/-]\d{4}\b', search_text, token_spans)
@@ -870,19 +874,38 @@ def detect_sensitive_data(text, extracted=None):
     _append_unique(findings, 'Transaction Amount', transaction_amounts)
     _append_unique(findings, 'Available Balance', balance_amounts)
 
+    # Robust transaction amount regex (supports en-dashes, rejects bare punctuation)
+    amt_matches = _find_matches_with_bbox(
+        r'(?:[+\-–—]\s*)?\(?(?:₹|Rs\.?|INR|F|R)\s*[\d,]+(?:\.\d{1,2})?\)?',
+        search_text,
+        token_spans,
+    )
+    if amt_matches:
+        balance_vals = {
+            re.sub(r'[^0-9]', '', b if isinstance(b, str) else b[0])
+            for b in balance_amounts
+        }
+        filtered_amt = [
+            m for m in amt_matches
+            if re.sub(r'[^0-9]', '', m if isinstance(m, str) else m[0]) not in balance_vals
+        ]
+        _append_unique(findings, 'Transaction Amount', filtered_amt)
+
     # Regex Name Anchors (Greetings & Forms)
     for match in re.finditer(r"(?i)\b(?:Hi|Dear|Hello)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", search_text):
         _append_unique(findings, "NLP Person Name", [match.group(1)])
 
+    # Expanded Name Anchors: (Name|Full Name|Father Name|A/c Holder Name|Customer|Student Name)[\s:]*([A-Z][a-zA-Z ]+)
     for match in re.finditer(
-        r"(?i)\b(?:Full\s*Name|Father\s*Name|A/c\s*Holder\s*Name|Account\s*Holder|Card\s*Holder|Customer\s*Name|Name)\s*[:=\-]\s*([A-Za-z][A-Za-z\s.'-]{2,40})",
+        r"(?i)\b(?:Name|Full\s*Name|Father\s*Name|A/c\s*Holder\s*Name|Customer|Student\s*Name)[\s:]*([A-Z][a-zA-Z ]+)",
         search_text,
     ):
         raw_name = match.group(1).strip(" ,;:-")
         if not re.search(r"\d", raw_name) and len(raw_name.split()) <= 4:
             clean_name = " ".join(raw_name.split())
-            if clean_name.lower() not in {"null", "undefined", "true", "false", "name", "full name"}:
-                _append_unique(findings, "NLP Person Name", [clean_name])
+            if clean_name.lower() not in {"null", "undefined", "true", "false", "name", "full name", "customer", "student name"}:
+                bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans) if token_spans else None
+                _append_unique(findings, "NLP Person Name", [(clean_name, bbox)])
 
     return findings
 

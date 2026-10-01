@@ -167,16 +167,8 @@ def _fallback_entities(text):
     label_patterns = (
         (
             "NLP Person Name",
-            r"\b(?:my\s+name\s+is|name|full name|father name|a/c holder name|account holder|customer name|card holder)\b"
-            r"\s*[:=\-]?\s*("
-            r"(?!(?:and|you|can|contact|phone|mobile|email)\b)[A-Za-z][A-Za-z.'-]{1,30}"
-            r"(?:\s+(?!(?:and|you|can|contact|phone|mobile|email)\b)[A-Za-z][A-Za-z.'-]{1,30}){0,3}"
-            r")",
-        ),
-        (
-            "NLP Person Name",
-            r"\b(?:submitted by|student name|employee name|patient name|customer)\b"
-            r"\s*[:=\-]?\s*([A-Za-z][A-Za-z.'-]{1,30}(?:\s+[A-Za-z][A-Za-z.'-]{1,30}){0,3})",
+            r"\b(?:Name|Full\s*Name|Father\s*Name|A/c\s*Holder\s*Name|Customer(?:\s*Name)?|Student\s*Name|Employee\s*Name|Submitted\s*by)\b"
+            r"[\s:]+([A-Z][A-Za-z.'-]{1,30}(?:\s+[A-Za-z.'-]{1,30}){0,3})",
         ),
         (
             "NLP Address",
@@ -323,9 +315,9 @@ def expand_person_surnames(findings, extracted):
                 delta_x = tok["min_x"] - cur_max_x
                 delta_y = abs(tok["cy"] - cur_cy)
 
-                # Check horizontally adjacent (Delta X <= 35px, allow slight overlap >= -5px)
+                # Check horizontally adjacent (Delta X <= 65px, allow slight overlap >= -5px)
                 # and same horizontal baseline (Delta Y <= 15px)
-                if -5 <= delta_x <= 35 and delta_y <= 15:
+                if -5 <= delta_x <= 65 and delta_y <= 15:
                     next_text = tok["text"]
                     if not re.fullmatch(r"[A-Za-z]+[.'-]?", next_text):
                         continue
