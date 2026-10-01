@@ -1,16 +1,128 @@
-import re
+try:
+    import regex as re
+except ImportError:
+    import re
 
 
 EMAIL_LABEL_WORDS = {"email", "e-mail", "mail", "id", "contact"}
 
 
-def _append_unique(findings, finding_type, matches):
-    seen = {(finding["type"], finding["value"]) for finding in findings}
+def _append_unique(findings, finding_type, matches, bbox=None, confidence=0.80, source=None):
+    seen = {}
+    for idx, f in enumerate(findings):
+        seen[(f["type"], f["value"])] = idx
     for match in matches:
-        key = (finding_type, match)
-        if key not in seen:
-            findings.append({"type": finding_type, "value": match})
-            seen.add(key)
+        if isinstance(match, tuple) and len(match) == 2:
+            val, m_bbox = match
+        else:
+            val, m_bbox = match, bbox
+        if not val:
+            continue
+        key = (finding_type, val)
+        if key in seen:
+            existing_idx = seen[key]
+            if not findings[existing_idx].get("bbox") and m_bbox:
+                findings[existing_idx]["bbox"] = m_bbox
+        else:
+            item = {"type": finding_type, "value": val}
+            if m_bbox:
+                item["bbox"] = m_bbox
+            if confidence:
+                item["confidence"] = confidence
+            if source:
+                item["source"] = source
+            seen[key] = len(findings)
+            findings.append(item)
+
+
+def map_match_to_tokens(match_start, match_end, token_spans):
+    """Identify every OCR token whose character boundaries intersect [match_start, match_end].
+    Calculate the master union bounding box encompassing all involved tokens:
+    X = min(x_i), Y = min(y_i), W = max(x_i + w_i) - X, H = max(y_i + h_i) - Y.
+    """
+    if not token_spans:
+        return None
+
+    intersecting = []
+    for item in token_spans:
+        if "char_start" in item and "char_end" in item:
+            t_start = item["char_start"]
+            t_end = item["char_end"]
+            if t_start < match_end and t_end > match_start:
+                intersecting.append(item)
+
+    if not intersecting:
+        return None
+
+    boxes = [item["bbox"] for item in intersecting if item.get("bbox")]
+    if not boxes:
+        return None
+
+    min_x = min(min(pt[0] for pt in b) for b in boxes)
+    min_y = min(min(pt[1] for pt in b) for b in boxes)
+    max_x = max(max(pt[0] for pt in b) for b in boxes)
+    max_y = max(max(pt[1] for pt in b) for b in boxes)
+    w = max(1.0, max_x - min_x)
+    h = max(1.0, max_y - min_y)
+
+    return [[min_x, min_y], [min_x + w, min_y], [min_x + w, min_y + h], [min_x, min_y + h]]
+
+
+def build_token_char_spans(extracted):
+    """Assign continuous character indices to tokens in extracted OCR items.
+    Returns (full_text, token_spans).
+    """
+    if not extracted:
+        return "", []
+
+    grouped = {}
+    for item in extracted:
+        line_key = item.get("line_key")
+        if not line_key:
+            bbox = item.get("bbox", [])
+            cy = int(round((min(pt[1] for pt in bbox) + max(pt[1] for pt in bbox)) / 2)) if bbox else 0
+            line_key = (0, 0, cy // 18)
+        grouped.setdefault(line_key, []).append(item)
+
+    lines_ordered = []
+    for line_key in sorted(grouped.keys()):
+        items = sorted(
+            grouped[line_key],
+            key=lambda it: (min(pt[0] for pt in it.get("bbox", [[0, 0]])), it.get("word_index", 0)),
+        )
+        lines_ordered.append(items)
+
+    full_text_parts = []
+    all_spans = []
+    current_char_offset = 0
+
+    for line_items in lines_ordered:
+        line_text_parts = []
+        line_char_offset = current_char_offset
+
+        for item in line_items:
+            tok_text = (item.get("text") or "").strip()
+            if not tok_text:
+                continue
+            if line_text_parts:
+                line_char_offset += 1  # space separator
+
+            start = line_char_offset
+            end = start + len(tok_text)
+            line_text_parts.append(tok_text)
+            line_char_offset = end
+
+            span_item = dict(item)
+            span_item["char_start"] = start
+            span_item["char_end"] = end
+            all_spans.append(span_item)
+
+        line_str = " ".join(line_text_parts)
+        full_text_parts.append(line_str)
+        current_char_offset = line_char_offset + 1  # newline separator
+
+    full_text = "\n".join(full_text_parts)
+    return full_text, all_spans
 
 
 def _group_ocr_lines(extracted):
@@ -227,7 +339,7 @@ def _extract_transaction_candidates(lines):
     return findings
 
 
-def _extract_transaction_from_text(text):
+def _extract_transaction_from_text(text, token_spans=None):
     findings = []
     patterns = (
         r'\b(?:transaction\s*(?:id|number|no)?|txn\s*(?:id|number|no)?|utr|reference\s*(?:id|number|no)?)\b'
@@ -237,10 +349,13 @@ def _extract_transaction_from_text(text):
     )
 
     for pattern in patterns:
-        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+        for match in re.finditer(pattern, text or "", flags=re.IGNORECASE):
             value = match.group(1).strip()
             if _is_transaction_like(value):
-                findings.append(value)
+                bbox = None
+                if token_spans:
+                    bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans)
+                findings.append((value, bbox))
 
     return findings
 
@@ -346,13 +461,13 @@ def _extract_otp_candidates(lines):
                 if split_match:
                     search_area = candidate_line[split_match.end() :]
 
-            for raw_token in re.findall(r"\b\d{4,8}\b", search_area):
+            for raw_token in re.findall(r"\b\d+(?:\s+\d+)*\b", search_area):
                 if not _is_otp_like(raw_token):
                     continue
 
                 score = (
                     candidate_line_index,
-                    abs(len(raw_token) - 6),
+                    abs(len(re.sub(r"\D", "", raw_token)) - 6),
                 )
                 if best_score is None or score < best_score:
                     best_score = score
@@ -364,20 +479,23 @@ def _extract_otp_candidates(lines):
     return findings
 
 
-def _extract_otp_from_text(text):
+def _extract_otp_from_text(text, token_spans=None):
     findings = []
     patterns = (
-        r'\b(?:otp|one[\s-]*time\s+password|verification\s+code|auth(?:entication)?\s+code|security\s+code)\b'
-        r'[\s:=\-]{0,8}(?:is[\s:=\-]{0,4})?(\d{4,8})\b',
-        r'\b(?:your\s+)?(?:otp|verification\s+code|authentication\s+code)\b'
-        r'[\w\s:=\-]{0,30}?\b(\d{4,8})\b',
+        r'(?i)\b(?:otp|one[\s-]*time\s+password|verification\s+code|auth(?:entication)?\s+code|security\s+code)\b'
+        r'[\s:=\-]{0,8}(?:is[\s:=\-]{0,4})?\s*([0-9]+(?:\s+[0-9]+)*)\b',
+        r'(?i)\b(?:your\s+)?(?:otp|verification\s+code|authentication\s+code)\b'
+        r'[\w\s:=\-]{0,30}?\b([0-9]+(?:\s+[0-9]+)*)\b',
     )
 
     for pattern in patterns:
-        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+        for match in re.finditer(pattern, text or "", flags=re.IGNORECASE):
             value = match.group(1).strip()
             if _is_otp_like(value):
-                findings.append(value)
+                bbox = None
+                if token_spans:
+                    bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans)
+                findings.append((value, bbox))
 
     return findings
 
@@ -450,10 +568,8 @@ def _append_contextual_matches(findings, finding_type, pattern, text, group_inde
 def _extract_banking_amounts(lines, text):
     """Detect labelled money on the same line or up to three lines below."""
     amount_pattern = re.compile(
-        r"(?<![/\\A-Za-z0-9])(?P<sign>\+|-)?\s*\(?(?P<prefix>₹|%|rs\.?|inr|\?|F|R)?\s*"
-        r"(?P<number>\d{1,2}(?:,\d{2})*,\d{3}(?:\.\d{1,2})?"
-        r"|\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?"
-        r"|\d{1,3}(?:\.\d{2})|\d{3,}(?:\.\d{1,2})?)\)?(?![/\\A-Za-z0-9])",
+        r"(?<![/\\A-Za-z0-9])(?P<sign>[+-])?\s*(?P<bracket>\()?\s*(?P<prefix>₹|%|rs\.?|inr|\?|F|R)?\s*"
+        r"(?P<number>[\d,]+(?:\.\d{1,2})?)(?P<close_bracket>\))?(?![/\\A-Za-z0-9])",
         flags=re.IGNORECASE,
     )
     transaction_label = re.compile(
@@ -477,7 +593,11 @@ def _extract_banking_amounts(lines, text):
             prefix = "Rs."
         elif prefix.lower() == "inr":
             prefix = "INR "
-        return f"{sign}{prefix}{match.group('number')}".strip()
+        has_open = bool(match.group("bracket"))
+        has_close = bool(match.group("close_bracket"))
+        b_open = "(" if (has_open and has_close) else ""
+        b_close = ")" if (has_open and has_close) else ""
+        return f"{b_open}{sign}{prefix}{match.group('number')}{b_close}".strip()
 
     for line_index, line in enumerate(source_lines):
         is_balance_line = bool(balance_label.search(line))
@@ -500,7 +620,10 @@ def _extract_banking_amounts(lines, text):
 
 
 ADDRESS_ANCHOR_REGEX = re.compile(
-    r"(?i)(?:\b(?:H\.?\s*No\.?|House\s*No\.?|Flat\s*No\.?|Plot\s*No\.?|Plot|Floor|Building|Apt|Apartment|Street|Road|Rd\.?|Cross|Main\s*Road|Nagar|Colony|Sector|Block|Lane|Avenue|Layout|Enclave|Society|Towers?|Marg)\b|\b(?:Address|Billing\s*Address|Shipping\s*Address|Delivery\s*Address)\s*[:=\-]?|\b[1-9]\d{5}\b|\b(?:Bengaluru|Bangalore|Mumbai|Delhi|Hyderabad|Chennai|Kolkata|Pune|Noida|Gurgaon|Ahmedabad|Jaipur)\b|\b(?:Karnataka|Maharashtra|Telangana|Tamil\s*Nadu|Delhi|Gujarat|Uttar\s*Pradesh|Kerala|Rajasthan|Punjab)\b)"
+    r"(?i)\b(?:Address|Shipping\s*Details|Billing\s*Details|Delivery\s*Address|Billing\s*Address|H\.?\s*No\.?|House\s*No\.?|Flat\s*No\.?|Plot\s*No\.?|Plot|Floor|Building|Apt|Apartment|Street|Road|Rd\.?|Cross|Main\s*Road|Nagar|Colony|Sector|Block|Lane|Avenue|Layout|Enclave|Society|Towers?|Marg)\b"
+)
+PURE_ANCHOR_LABEL_REGEX = re.compile(
+    r"(?i)^\s*(?:Address|Shipping\s*Details|Billing\s*Details|Delivery\s*Address|Billing\s*Address|Delivery\s*Details|Ship\s*To|Bill\s*To)\s*[:=\-]?\s*$"
 )
 
 
@@ -554,52 +677,52 @@ def extract_vertical_address_blocks(extracted, text=None):
             if not ADDRESS_ANCHOR_REGEX.search(line["text"]):
                 continue
 
-            block = [i]
+            is_pure_anchor = bool(PURE_ANCHOR_LABEL_REGEX.search(line["text"]))
 
-            # Expand downwards
-            curr_idx = i
-            while curr_idx + 1 < len(lines):
-                next_idx = curr_idx + 1
+            block = []
+            if not is_pure_anchor:
+                block.append(i)
+                ref_min_x = line["min_x"]
+                ref_max_y = line["max_y"]
+            else:
+                ref_min_x = line["min_x"]
+                ref_max_y = line["max_y"]
+                used_indices.add(i)
+
+            curr_y = ref_max_y
+            ref_x = ref_min_x
+            first_child_x = None
+
+            # Search downwards for lines vertically below anchor (Delta Y: 10px to 150px)
+            # sharing strict left-alignment with anchor or line immediately below it (|X_min - ref_x| <= 25px)
+            for next_idx in range(i + 1, len(lines)):
                 if next_idx in used_indices:
-                    break
-                prev_line = lines[curr_idx]
+                    continue
                 next_line = lines[next_idx]
+                v_gap = next_line["min_y"] - curr_y
 
-                v_gap = next_line["min_y"] - prev_line["max_y"]
-                left_diff = abs(next_line["min_x"] - prev_line["min_x"])
-                h_overlap = min(next_line["max_x"], prev_line["max_x"]) - max(next_line["min_x"], prev_line["min_x"])
+                if -5 <= v_gap <= 150:
+                    left_diff_anchor = abs(next_line["min_x"] - ref_x)
+                    left_diff_child = abs(next_line["min_x"] - first_child_x) if first_child_x is not None else 999
+                    prev_line = lines[block[-1]] if block else line
+                    h_overlap = min(next_line["max_x"], prev_line["max_x"]) - max(next_line["min_x"], prev_line["min_x"])
 
-                if -5 <= v_gap <= 60 and (left_diff <= 25 or h_overlap > 0):
-                    if negative_prefix.search(next_line["text"]):
-                        break
-                    block.append(next_idx)
-                    curr_idx = next_idx
-                else:
-                    break
-
-            # Expand upwards
-            curr_idx = i
-            while curr_idx - 1 >= 0:
-                prev_idx = curr_idx - 1
-                if prev_idx in used_indices:
-                    break
-                succ_line = lines[curr_idx]
-                candidate_line = lines[prev_idx]
-
-                v_gap = succ_line["min_y"] - candidate_line["max_y"]
-                left_diff = abs(candidate_line["min_x"] - succ_line["min_x"])
-                h_overlap = min(candidate_line["max_x"], succ_line["max_x"]) - max(candidate_line["min_x"], succ_line["min_x"])
-
-                if -5 <= v_gap <= 60 and (left_diff <= 25 or h_overlap > 0):
-                    if negative_prefix.search(candidate_line["text"]):
-                        break
-                    if ADDRESS_ANCHOR_REGEX.search(candidate_line["text"]) or len(candidate_line["text"].split()) <= 6:
-                        block.insert(0, prev_idx)
-                        curr_idx = prev_idx
+                    if left_diff_anchor <= 25 or left_diff_child <= 25 or (h_overlap > 0 and abs(next_line["min_x"] - prev_line["min_x"]) <= 35):
+                        if negative_prefix.search(next_line["text"]):
+                            break
+                        if first_child_x is None:
+                            first_child_x = next_line["min_x"]
+                        block.append(next_idx)
+                        curr_y = next_line["max_y"]
+                        used_indices.add(next_idx)
                     else:
-                        break
-                else:
+                        if v_gap > 35:
+                            break
+                elif v_gap > 150:
                     break
+
+            if not block:
+                continue
 
             for idx in block:
                 used_indices.add(idx)
@@ -624,12 +747,13 @@ def extract_vertical_address_blocks(extracted, text=None):
         for line in text.splitlines():
             clean = line.strip()
             if ADDRESS_ANCHOR_REGEX.search(clean) and len(clean) >= 10:
-                findings.append({
-                    "type": "NLP Address",
-                    "value": clean,
-                    "confidence": 0.75,
-                    "source": "heuristic_address",
-                })
+                if not PURE_ANCHOR_LABEL_REGEX.search(clean):
+                    findings.append({
+                        "type": "NLP Address",
+                        "value": clean,
+                        "confidence": 0.75,
+                        "source": "heuristic_address",
+                    })
 
     return findings
 
@@ -638,9 +762,24 @@ def detect_sensitive_data(text, extracted=None):
     findings = []
     ocr_lines = _group_ocr_lines(extracted)
     detection_lines = ocr_lines or (text or "").splitlines()
+    full_text_indexed, token_spans = build_token_char_spans(extracted)
+    search_text = text or full_text_indexed
 
-    # Scan one visual line at a time. This prevents alternative OCR lines from
-    # being joined into fake Aadhaar or card values.
+    def _find_matches_with_bbox(pattern_str, target_text, spans=None, flags=0):
+        matches = []
+        try:
+            compiled = re.compile(pattern_str, flags=flags)
+        except re.error:
+            return matches
+        for m in compiled.finditer(target_text or ""):
+            val = m.group(0).strip()
+            if not val:
+                continue
+            bbox = map_match_to_tokens(m.start(), m.end(), spans) if spans else None
+            matches.append((val, bbox))
+        return matches
+
+    # Aadhaar number pattern (xxxx xxxx xxxx)
     aadhaar_pattern = re.compile(
         r"(?<![/\\A-Za-z0-9])\d{4}[\s-]?\d{4}[\s-]?\d{4}(?![/\\A-Za-z0-9])"
     )
@@ -649,13 +788,13 @@ def detect_sensitive_data(text, extracted=None):
         aadhaar.extend(match.group(0) for match in aadhaar_pattern.finditer(line))
     _append_unique(findings, 'Aadhaar Number', aadhaar)
 
-    # PAN number pattern (ABCDE1234F)
-    pan = re.findall(r'\b[A-Z]{5}[0-9]{4}[A-Z]{1}\b', text)
-    _append_unique(findings, 'PAN Number', pan)
+    # PAN Card (OCR Typo Fix: Allow O in place of 0 for the 4 digits)
+    pan_matches = _find_matches_with_bbox(r'\b[A-Z]{5}[0-9O]{4}[A-Z]\b', search_text, token_spans)
+    _append_unique(findings, 'PAN Number', pan_matches)
 
     # Phone number pattern (Indian mobile numbers)
-    phone = re.findall(r'\b[6-9]\d{9}\b', text)
-    _append_unique(findings, 'Phone Number', phone)
+    phone_matches = _find_matches_with_bbox(r'\b[6-9]\d{9}\b', search_text, token_spans)
+    _append_unique(findings, 'Phone Number', phone_matches)
 
     # Email detection works on complete OCR lines and returns its exact region.
     findings.extend(_extract_email_findings(text, extracted))
@@ -666,74 +805,78 @@ def detect_sensitive_data(text, extracted=None):
     elif text:
         findings.extend(extract_vertical_address_blocks(None, text))
 
-    # Credit cards contain 13-19 digits. Aadhaar has only 12 digits, and the
-    # resolver handles conflicts with layout-labelled bank account numbers.
-    card_pattern = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
-    card = []
-    for line in detection_lines:
-        card.extend(match.group(0).strip() for match in card_pattern.finditer(line))
-    _append_unique(findings, 'Credit Card', card)
+    # Credit cards (False Positive Fix: Reject strings starting with Order/Txn prefixes)
+    card_pattern = r"(?i)(?<!(?:TXN|ORD|REF|QM|BK)[-\s]?)\b(?:\d[ -]*?){13,16}\b"
+    card_matches = _find_matches_with_bbox(card_pattern, search_text, token_spans, flags=re.IGNORECASE)
+    _append_unique(findings, 'Credit Card', card_matches)
 
     # UPI ID pattern
-    upi = re.findall(
-        r'\b[\w.\-]{2,}@(?![\w.\-]*\.[A-Za-z]{2,}\b)'
-        r'(?:paytm|upi|okaxis|okhdfcbank|okicici|oksbi|ybl|ibl|axl|waicici|apl)\b',
-        text,
+    upi_matches = _find_matches_with_bbox(
+        r'\b[\w.\-]{2,}@(?![\w.\-]*\.[A-Za-z]{2,}\b)(?:paytm|upi|okaxis|okhdfcbank|okicici|oksbi|ybl|ibl|axl|waicici|apl)\b',
+        search_text,
+        token_spans,
         flags=re.IGNORECASE,
     )
-    _append_unique(findings, 'UPI ID', upi)
+    _append_unique(findings, 'UPI ID', upi_matches)
 
     # IP Address pattern
-    ip = re.findall(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b', text)
-    _append_unique(findings, 'IP Address', ip)
+    ip_matches = _find_matches_with_bbox(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b', search_text, token_spans)
+    _append_unique(findings, 'IP Address', ip_matches)
 
     # GST number pattern (22AAAAA0000A1Z5)
-    gst = re.findall(r'\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z\d]{1}[Z]{1}[A-Z\d]{1}\b', text)
-    _append_unique(findings, 'GST Number', gst)
+    gst_matches = _find_matches_with_bbox(r'\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z\d]{1}[Z]{1}[A-Z\d]{1}\b', search_text, token_spans)
+    _append_unique(findings, 'GST Number', gst_matches)
 
-    # Passport number pattern (A1234567)
-    passport = re.findall(r'\b[A-PR-WYa-pr-wy][1-9]\d{7}\b', text)
-    _append_unique(findings, 'Passport Number', passport)
+    # Passport number pattern (Allow optional space in middle)
+    passport_matches = _find_matches_with_bbox(r'\b[A-PR-WYa-pr-wy][1-9]\d\s?\d{4}[1-9]\b', search_text, token_spans)
+    _append_unique(findings, 'Passport Number', passport_matches)
+
+    # PNR pattern
+    pnr_matches = _find_matches_with_bbox(r'(?i)\bPNR[-\s:]*[A-Z0-9]{6,10}\b', search_text, token_spans, flags=re.IGNORECASE)
+    _append_unique(findings, 'PNR', pnr_matches)
+
+    # Order/Booking/Ticket IDs pattern
+    order_matches = _find_matches_with_bbox(r'(?i)\b(?:BK|ORD|QM|TXN|REF)[-\s]*[A-Z0-9]{6,15}\b', search_text, token_spans, flags=re.IGNORECASE)
+    _append_unique(findings, 'Order ID', order_matches)
 
     # Date of birth pattern (DD/MM/YYYY or DD-MM-YYYY)
-    dob = re.findall(r'\b\d{2}[/-]\d{2}[/-]\d{4}\b', text)
-    _append_unique(findings, 'Date of Birth', dob)
+    dob_matches = _find_matches_with_bbox(r'\b\d{2}[/-]\d{2}[/-]\d{4}\b', search_text, token_spans)
+    _append_unique(findings, 'Date of Birth', dob_matches)
 
     # IFSC code pattern (SBIN0001234)
-    ifsc = re.findall(r'\b[A-Z]{4}0[A-Z0-9]{6}\b', text)
-    _append_unique(findings, 'IFSC Code', ifsc)
+    ifsc_matches = _find_matches_with_bbox(r'\b[A-Z]{4}0[A-Z0-9]{6}\b', search_text, token_spans)
+    _append_unique(findings, 'IFSC Code', ifsc_matches)
 
     # Transaction reference detection uses OCR line context to avoid grabbing unrelated values.
     _append_unique(findings, 'Transaction ID', _extract_transaction_candidates(ocr_lines))
-    _append_unique(findings, 'Transaction ID', _extract_transaction_from_text(text))
+    _append_unique(findings, 'Transaction ID', _extract_transaction_from_text(search_text, token_spans))
     _append_unique(findings, 'Transaction ID', _extract_transaction_from_layout(extracted))
 
     # OTP / verification-code detection based on nearby labels and next-line context.
+    _append_unique(findings, 'OTP', _extract_otp_from_text(search_text, token_spans))
     _append_unique(findings, 'OTP', _extract_otp_candidates(ocr_lines))
-    _append_unique(findings, 'OTP', _extract_otp_from_text(text))
     _append_unique(findings, 'OTP', _extract_otp_from_layout(extracted))
 
     # Password-like fields based on nearby labels
     _append_contextual_matches(
         findings,
         'Password',
-        r'\b(?:password|passcode|passwd|pwd|pass|mpin|pin)\b'
-        r'\s*[:=\-]?\s*([^\s,;]{3,})',
-        text,
+        r'\b(?:password|passcode|passwd|pwd|pass|mpin|pin)\b\s*[:=\-]?\s*([^\s,;]{3,})',
+        search_text,
         1,
     )
 
-    transaction_amounts, balance_amounts = _extract_banking_amounts(ocr_lines, text)
+    transaction_amounts, balance_amounts = _extract_banking_amounts(ocr_lines, search_text)
     _append_unique(findings, 'Transaction Amount', transaction_amounts)
     _append_unique(findings, 'Available Balance', balance_amounts)
 
     # Regex Name Anchors (Greetings & Forms)
-    for match in re.finditer(r"(?i)\b(?:Hi|Dear|Hello)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", text):
+    for match in re.finditer(r"(?i)\b(?:Hi|Dear|Hello)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", search_text):
         _append_unique(findings, "NLP Person Name", [match.group(1)])
 
     for match in re.finditer(
         r"(?i)\b(?:Full\s*Name|Father\s*Name|A/c\s*Holder\s*Name|Account\s*Holder|Card\s*Holder|Customer\s*Name|Name)\s*[:=\-]\s*([A-Za-z][A-Za-z\s.'-]{2,40})",
-        text,
+        search_text,
     ):
         raw_name = match.group(1).strip(" ,;:-")
         if not re.search(r"\d", raw_name) and len(raw_name.split()) <= 4:
@@ -742,3 +885,4 @@ def detect_sensitive_data(text, extracted=None):
                 _append_unique(findings, "NLP Person Name", [clean_name])
 
     return findings
+

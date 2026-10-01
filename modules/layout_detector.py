@@ -90,7 +90,7 @@ def _validate(finding_type, text):
     compact_digits = re.sub(r"\D", "", text)
     compact = re.sub(r"\s+", "", text).strip(" :=")
     patterns = {
-        "PAN Number": r"[A-Z]{5}[0-9]{4}[A-Z]",
+        "PAN Number": r"[A-Z]{5}[0-9O]{4}[A-Z]",
         "IFSC Code": r"[A-Z]{4}0[A-Z0-9]{6}",
         "Date of Birth": r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}",
         "UPI ID": r"[A-Za-z0-9.\-_]{2,}@[A-Za-z]{2,20}",

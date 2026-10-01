@@ -8,9 +8,9 @@ from modules.masker import match_findings_to_regions
 
 PRIORITY_ORDER = [
     "Password", "OTP", "Credit Card", "Aadhaar Number", "PAN Number",
-    "Passport Number", "GST Number", "UPI ID", "Email", "Phone Number",
-    "Bank Account Number", "IFSC Code", "Transaction ID", "Available Balance",
-    "Transaction Amount", "Date of Birth", "Custom Rule", "CV Signature",
+    "Passport Number", "Passport", "PNR", "GST Number", "UPI ID", "Email", "Phone Number",
+    "Bank Account Number", "IFSC Code", "Transaction ID", "Order ID", "Order/Booking ID",
+    "Available Balance", "Transaction Amount", "Date of Birth", "Custom Rule", "CV Signature",
     "NLP Person Name", "NLP Address", "NLP Organization", "ML Sensitive Context",
 ]
 PRIORITIES = {
@@ -40,9 +40,9 @@ SOURCE_PRIORITY = {
 
 GRANULAR_TYPES = {
     "Password", "OTP", "Credit Card", "Aadhaar Number", "PAN Number",
-    "Passport Number", "GST Number", "UPI ID", "Email", "Phone Number",
-    "Bank Account Number", "IFSC Code", "Transaction ID", "Available Balance",
-    "Transaction Amount", "Date of Birth", "CV Signature",
+    "Passport Number", "Passport", "PNR", "GST Number", "UPI ID", "Email", "Phone Number",
+    "Bank Account Number", "IFSC Code", "Transaction ID", "Order ID", "Order/Booking ID",
+    "Available Balance", "Transaction Amount", "Date of Birth", "CV Signature",
 }
 
 
@@ -54,10 +54,14 @@ def normalize_finding_value(value):
 
 
 def _canonical_type(finding_type):
-    if finding_type in {"Sensitive Info Name", "Person Name", "Name", "NLP Person Name"}:
+    if finding_type in {"Sensitive Info Name", "Person Name", "Name", "NLP Person Name", "PERSON"}:
         return "NLP Person Name"
     if finding_type in {"Account Number", "Bank Account", "Bank Account Number"}:
         return "Bank Account Number"
+    if finding_type in {"ADDRESS", "Address", "NLP Address"}:
+        return "NLP Address"
+    if finding_type in {"Passport", "Passport Number"}:
+        return "Passport Number"
     return finding_type
 
 

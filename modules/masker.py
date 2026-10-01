@@ -9,7 +9,8 @@ import numpy as np
 NUMERIC_TYPES = {
     "Aadhaar Number", "Phone Number", "Credit Card", "IP Address",
     "Date of Birth", "OTP", "Transaction Amount", "Available Balance",
-    "Bank Account Number",
+    "Bank Account Number", "PNR", "Passport Number", "Passport",
+    "Order ID", "Order/Booking ID",
 }
 
 
@@ -98,8 +99,10 @@ def _style(finding):
         "Phone Number": (0, 165, 255), "UPI ID": (0, 165, 255),
         "Email": (0, 255, 255), "IFSC Code": (0, 165, 255),
         "Transaction ID": (255, 140, 0), "Transaction Amount": (255, 140, 0),
+        "Order ID": (255, 140, 0), "Order/Booking ID": (255, 140, 0), "PNR": (255, 140, 0),
+        "Passport": (0, 0, 255),
         "Available Balance": (255, 140, 0), "NLP Person Name": (116, 180, 255),
-        "NLP Address": (116, 180, 255), "NLP Organization": (116, 180, 255),
+        "NLP Address": (116, 180, 255), "ADDRESS": (116, 180, 255), "NLP Organization": (116, 180, 255),
         "ML Sensitive Context": (105, 240, 199),
     }
     if finding.get("color") == "red":
