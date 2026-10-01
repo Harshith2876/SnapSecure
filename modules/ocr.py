@@ -22,7 +22,7 @@ def _get_rapidocr_engine():
     with _RAPIDOCR_LOCK:
         if _RAPIDOCR_ENGINE is None:
             from rapidocr_onnxruntime import RapidOCR
-            _RAPIDOCR_ENGINE = RapidOCR()
+            _RAPIDOCR_ENGINE = RapidOCR(use_angle_cls=False)
     return _RAPIDOCR_ENGINE
 
 

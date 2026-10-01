@@ -29,20 +29,12 @@ python -m pip install --upgrade pip
 if errorlevel 1 goto install_failed
 
 echo.
-echo Installing SnapSecure dependencies...
+echo Installing SnapSecure dependencies (RapidOCR ONNX engine, OpenCV, PyWin32)...
 python -m pip install -r requirements.txt
 if errorlevel 1 goto install_failed
 
 echo.
-echo SnapSecure Python packages were installed.
-where tesseract >nul 2>&1
-if %errorlevel%==0 goto install_success
-if exist "C:\Program Files\Tesseract-OCR\tesseract.exe" goto install_success
-
-echo.
-echo NOTE: Tesseract OCR was not found.
-echo EasyOCR can still work, but installing Tesseract is recommended.
-echo Install it on PATH or at C:\Program Files\Tesseract-OCR\tesseract.exe
+echo SnapSecure Python packages and RapidOCR ONNX weights ready.
 
 :install_success
 echo.
@@ -53,7 +45,7 @@ exit /b 0
 
 :python_missing
 echo ERROR: Python was not found.
-echo Install Python 3.10, 3.11, or 3.12 and select "Add Python to PATH".
+echo Install Python 3.10, 3.11, 3.12, 3.13, or 3.14 and select "Add Python to PATH".
 pause
 exit /b 1
 
