@@ -93,6 +93,25 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual("Custom: Employee ID", findings[0]["type"])
         self.assertGreaterEqual(calculate_risk(findings)["original_score"], 3)
 
+    def test_vertical_address_block_merging(self):
+        extracted = [
+            word("Flat", 10, 10, 0, 0), word("No", 60, 10, 0, 1), word("402", 95, 10, 0, 2),
+            word("Road", 12, 35, 1, 0), word("No", 62, 35, 1, 1), word("12", 95, 35, 1, 2), word("Banjara", 130, 35, 1, 3), word("Hills", 210, 35, 1, 4),
+            word("Hyderabad", 10, 60, 2, 0), word("500034", 110, 60, 2, 1),
+        ]
+        findings = detect_sensitive_data("", extracted=extracted)
+        address_findings = [f for f in findings if f["type"] == "NLP Address"]
+        self.assertGreaterEqual(len(address_findings), 1)
+        merged = address_findings[0]
+        self.assertIn("Flat No 402", merged["value"])
+        self.assertIn("Road No 12 Banjara Hills", merged["value"])
+        self.assertIn("Hyderabad 500034", merged["value"])
+        # Check that macro bounding box encompasses all three lines
+        bbox = merged["bbox"]
+        self.assertEqual(bbox[0][0], 10)  # min_x
+        self.assertEqual(bbox[0][1], 10)  # min_y
+        self.assertEqual(bbox[2][1], 80)  # max_y (60 + 20)
+
 
 if __name__ == "__main__":
     unittest.main()

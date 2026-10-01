@@ -498,6 +498,141 @@ def _extract_banking_amounts(lines, text):
     return transaction_amounts, balance_amounts
 
 
+ADDRESS_ANCHOR_REGEX = re.compile(
+    r"(?i)(?:\b(?:H\.?\s*No\.?|House\s*No\.?|Flat\s*No\.?|Plot\s*No\.?|Plot|Floor|Building|Apt|Apartment|Street|Road|Rd\.?|Cross|Main\s*Road|Nagar|Colony|Sector|Block|Lane|Avenue|Layout|Enclave|Society|Towers?|Marg)\b|\b(?:Address|Billing\s*Address|Shipping\s*Address|Delivery\s*Address)\s*[:=\-]?|\b[1-9]\d{5}\b|\b(?:Bengaluru|Bangalore|Mumbai|Delhi|Hyderabad|Chennai|Kolkata|Pune|Noida|Gurgaon|Ahmedabad|Jaipur)\b|\b(?:Karnataka|Maharashtra|Telangana|Tamil\s*Nadu|Delhi|Gujarat|Uttar\s*Pradesh|Kerala|Rajasthan|Punjab)\b)"
+)
+
+
+def extract_vertical_address_blocks(extracted, text=None):
+    """Detect multi-line address blocks and merge them into a single spatial bounding box."""
+    findings = []
+
+    if extracted:
+        line_groups = {}
+        for item in extracted:
+            bbox = item.get("bbox")
+            if not bbox:
+                continue
+            line_key = item.get("line_key")
+            if line_key is None:
+                cy = int(round((min(pt[1] for pt in bbox) + max(pt[1] for pt in bbox)) / 2))
+                line_key = (0, 0, cy // 18)
+            line_groups.setdefault(line_key, []).append(item)
+
+        lines = []
+        for line_key, items in line_groups.items():
+            items.sort(key=lambda it: min(pt[0] for pt in it["bbox"]))
+            min_x = min(min(pt[0] for pt in it["bbox"]) for it in items)
+            max_x = max(max(pt[0] for pt in it["bbox"]) for it in items)
+            min_y = min(min(pt[1] for pt in it["bbox"]) for it in items)
+            max_y = max(max(pt[1] for pt in it["bbox"]) for it in items)
+            line_text = " ".join((it.get("text") or "").strip() for it in items).strip()
+            conf = sum(float(it.get("confidence", 0.5)) for it in items) / max(1, len(items))
+            if line_text:
+                lines.append({
+                    "text": line_text,
+                    "min_x": min_x,
+                    "min_y": min_y,
+                    "max_x": max_x,
+                    "max_y": max_y,
+                    "conf": conf,
+                    "items": items,
+                })
+
+        lines.sort(key=lambda l: (l["min_y"], l["min_x"]))
+
+        used_indices = set()
+        negative_prefix = re.compile(
+            r"^(?:Total|Subtotal|Amount|Paid|Tax|Invoice|Date|Phone|Mobile|Contact|Email|OTP|Password|PIN\s*Code\s*:)\b",
+            re.IGNORECASE,
+        )
+
+        for i, line in enumerate(lines):
+            if i in used_indices:
+                continue
+            if not ADDRESS_ANCHOR_REGEX.search(line["text"]):
+                continue
+
+            block = [i]
+
+            # Expand downwards
+            curr_idx = i
+            while curr_idx + 1 < len(lines):
+                next_idx = curr_idx + 1
+                if next_idx in used_indices:
+                    break
+                prev_line = lines[curr_idx]
+                next_line = lines[next_idx]
+
+                v_gap = next_line["min_y"] - prev_line["max_y"]
+                left_diff = abs(next_line["min_x"] - prev_line["min_x"])
+                h_overlap = min(next_line["max_x"], prev_line["max_x"]) - max(next_line["min_x"], prev_line["min_x"])
+
+                if -5 <= v_gap <= 60 and (left_diff <= 25 or h_overlap > 0):
+                    if negative_prefix.search(next_line["text"]):
+                        break
+                    block.append(next_idx)
+                    curr_idx = next_idx
+                else:
+                    break
+
+            # Expand upwards
+            curr_idx = i
+            while curr_idx - 1 >= 0:
+                prev_idx = curr_idx - 1
+                if prev_idx in used_indices:
+                    break
+                succ_line = lines[curr_idx]
+                candidate_line = lines[prev_idx]
+
+                v_gap = succ_line["min_y"] - candidate_line["max_y"]
+                left_diff = abs(candidate_line["min_x"] - succ_line["min_x"])
+                h_overlap = min(candidate_line["max_x"], succ_line["max_x"]) - max(candidate_line["min_x"], succ_line["min_x"])
+
+                if -5 <= v_gap <= 60 and (left_diff <= 25 or h_overlap > 0):
+                    if negative_prefix.search(candidate_line["text"]):
+                        break
+                    if ADDRESS_ANCHOR_REGEX.search(candidate_line["text"]) or len(candidate_line["text"].split()) <= 6:
+                        block.insert(0, prev_idx)
+                        curr_idx = prev_idx
+                    else:
+                        break
+                else:
+                    break
+
+            for idx in block:
+                used_indices.add(idx)
+
+            block_lines = [lines[idx] for idx in block]
+            full_text = ", ".join(l["text"] for l in block_lines)
+            box_x1 = min(l["min_x"] for l in block_lines)
+            box_y1 = min(l["min_y"] for l in block_lines)
+            box_x2 = max(l["max_x"] for l in block_lines)
+            box_y2 = max(l["max_y"] for l in block_lines)
+            avg_conf = sum(l["conf"] for l in block_lines) / len(block_lines)
+
+            findings.append({
+                "type": "NLP Address",
+                "value": full_text,
+                "bbox": [[box_x1, box_y1], [box_x2, box_y1], [box_x2, box_y2], [box_x1, box_y2]],
+                "confidence": round(avg_conf, 2),
+                "source": "heuristic_address",
+            })
+
+    elif text:
+        for line in text.splitlines():
+            clean = line.strip()
+            if ADDRESS_ANCHOR_REGEX.search(clean) and len(clean) >= 10:
+                findings.append({
+                    "type": "NLP Address",
+                    "value": clean,
+                    "confidence": 0.75,
+                    "source": "heuristic_address",
+                })
+
+    return findings
+
+
 def detect_sensitive_data(text, extracted=None):
     findings = []
     ocr_lines = _group_ocr_lines(extracted)
@@ -523,6 +658,12 @@ def detect_sensitive_data(text, extracted=None):
 
     # Email detection works on complete OCR lines and returns its exact region.
     findings.extend(_extract_email_findings(text, extracted))
+
+    # Vertical address block merging
+    if extracted:
+        findings.extend(extract_vertical_address_blocks(extracted, text))
+    elif text:
+        findings.extend(extract_vertical_address_blocks(None, text))
 
     # Credit cards contain 13-19 digits. Aadhaar has only 12 digits, and the
     # resolver handles conflicts with layout-labelled bank account numbers.
