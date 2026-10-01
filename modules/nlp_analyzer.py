@@ -1,4 +1,7 @@
-import re
+try:
+    import regex as re
+except ImportError:
+    import re
 import threading
 from functools import lru_cache
 
@@ -212,64 +215,155 @@ def _fallback_entities(text):
     return findings
 
 
-def _expand_name_siblings(findings, extracted):
-    """Sibling expansion: if a PERSON entity is detected, check adjacent capitalized tokens on the same horizontal baseline."""
+def map_match_to_tokens(match_start, match_end, token_spans):
+    """Identify every OCR token whose character boundaries intersect [match_start, match_end].
+    Calculate the master union bounding box encompassing all involved tokens:
+    X = min(x_i), Y = min(y_i), W = max(x_i + w_i) - X, H = max(y_i + h_i) - Y.
+    """
+    if not token_spans:
+        return None
+
+    intersecting = []
+    for item in token_spans:
+        if "char_start" in item and "char_end" in item:
+            t_start = item["char_start"]
+            t_end = item["char_end"]
+            if t_start < match_end and t_end > match_start:
+                intersecting.append(item)
+
+    if not intersecting:
+        return None
+
+    boxes = [item["bbox"] for item in intersecting if item.get("bbox")]
+    if not boxes:
+        return None
+
+    min_x = min(min(pt[0] for pt in b) for b in boxes)
+    min_y = min(min(pt[1] for pt in b) for b in boxes)
+    max_x = max(max(pt[0] for pt in b) for b in boxes)
+    max_y = max(max(pt[1] for pt in b) for b in boxes)
+    w = max(1.0, max_x - min_x)
+    h = max(1.0, max_y - min_y)
+
+    return [[min_x, min_y], [min_x + w, min_y], [min_x + w, min_y + h], [min_x, min_y + h]]
+
+
+def expand_person_surnames(findings, extracted):
+    """Greedy Right-Ward Surname Expansion:
+    For any entity tagged as PERSON (NLP Person Name):
+    Check the OCR token immediately to the right of the PERSON box.
+    Merge Condition:
+      - Same horizontal baseline (Delta Y <= 15px)
+      - Horizontally adjacent (Delta X <= 35px)
+      - Consists strictly of alphabetical characters (first letter capitalized or ALL CAPS)
+      - Not an ignored heading / sensitive keyword
+    Forcefully merge it into the PERSON bounding box.
+    Repeat for a maximum of 2 merges to catch 3-part names.
+    """
     if not extracted or not findings:
         return findings
 
-    tokens_by_line = {}
+    all_tokens = []
     for tok in extracted:
-        key = tok.get("line_key", (0, 0, 0))
-        tokens_by_line.setdefault(key, []).append(tok)
-    for key in tokens_by_line:
-        tokens_by_line[key].sort(key=lambda item: min(p[0] for p in item["bbox"]))
+        bbox = tok.get("bbox")
+        if not bbox:
+            continue
+        t_text = (tok.get("text") or "").strip(" ,;:-")
+        if not t_text:
+            continue
+        xs = [pt[0] for pt in bbox]
+        ys = [pt[1] for pt in bbox]
+        all_tokens.append({
+            "text": t_text,
+            "min_x": min(xs),
+            "min_y": min(ys),
+            "max_x": max(xs),
+            "max_y": max(ys),
+            "cy": (min(ys) + max(ys)) / 2.0,
+            "raw": tok,
+        })
 
     expanded_findings = []
     for finding in findings:
-        if finding["type"] != "NLP Person Name":
+        if finding.get("type") not in {"NLP Person Name", "PERSON", "Person Name"}:
             expanded_findings.append(finding)
             continue
 
-        val = finding["value"].strip()
-        val_tokens = val.split()
-        if not val_tokens:
-            expanded_findings.append(finding)
-            continue
+        curr_finding = dict(finding)
+        curr_val = curr_finding.get("value", "").strip()
 
-        expanded = False
-        for key, line_tokens in tokens_by_line.items():
-            for idx, tok in enumerate(line_tokens):
-                if tok["text"].lower().strip(" ,;:-") == val_tokens[-1].lower().strip(" ,;:-"):
-                    if idx + 1 < len(line_tokens):
-                        next_tok = line_tokens[idx + 1]
-                        next_text = next_tok["text"].strip(" ,;:-")
-                        cy1 = (min(p[1] for p in tok["bbox"]) + max(p[1] for p in tok["bbox"])) / 2.0
-                        cy2 = (min(p[1] for p in next_tok["bbox"]) + max(p[1] for p in next_tok["bbox"])) / 2.0
-                        if (
-                            abs(cy1 - cy2) < 10.0
-                            and len(next_text) >= 2
-                            and (next_text[0].isupper() or next_text.isupper())
-                            and not _is_ignored_heading(next_text)
-                            and not any(ch.isdigit() for ch in next_text)
-                        ):
-                            finding = dict(finding)
-                            finding["value"] = f"{val} {next_text}"
-                            if "bbox" in finding and "bbox" in next_tok:
-                                fb = finding["bbox"]
-                                nb = next_tok["bbox"]
-                                nx1 = min(min(p[0] for p in fb), min(p[0] for p in nb))
-                                ny1 = min(min(p[1] for p in fb), min(p[1] for p in nb))
-                                nx2 = max(max(p[0] for p in fb), max(p[0] for p in nb))
-                                ny2 = max(max(p[1] for p in fb), max(p[1] for p in nb))
-                                finding["bbox"] = [[nx1, ny1], [nx2, ny1], [nx2, ny2], [nx1, ny2]]
-                            expanded = True
-                            break
-            if expanded:
+        # Determine current bounding box
+        if curr_finding.get("bbox"):
+            fb = curr_finding["bbox"]
+            xs = [pt[0] for pt in fb]
+            ys = [pt[1] for pt in fb]
+            cur_min_x, cur_min_y, cur_max_x, cur_max_y = min(xs), min(ys), max(xs), max(ys)
+        else:
+            val_tokens = curr_val.split()
+            matched_toks = []
+            if val_tokens:
+                for tok in all_tokens:
+                    if tok["text"].lower() in [vt.lower() for vt in val_tokens]:
+                        matched_toks.append(tok)
+            if matched_toks:
+                cur_min_x = min(t["min_x"] for t in matched_toks)
+                cur_min_y = min(t["min_y"] for t in matched_toks)
+                cur_max_x = max(t["max_x"] for t in matched_toks)
+                cur_max_y = max(t["max_y"] for t in matched_toks)
+            else:
+                expanded_findings.append(curr_finding)
+                continue
+
+        # Repeat up to 2 merges for 3-part names
+        for _ in range(2):
+            cur_cy = (cur_min_y + cur_max_y) / 2.0
+
+            candidates = []
+            for tok in all_tokens:
+                delta_x = tok["min_x"] - cur_max_x
+                delta_y = abs(tok["cy"] - cur_cy)
+
+                # Check horizontally adjacent (Delta X <= 35px, allow slight overlap >= -5px)
+                # and same horizontal baseline (Delta Y <= 15px)
+                if -5 <= delta_x <= 35 and delta_y <= 15:
+                    next_text = tok["text"]
+                    if not re.fullmatch(r"[A-Za-z]+[.'-]?", next_text):
+                        continue
+                    if not (next_text[0].isupper() or next_text.isupper()):
+                        continue
+                    if _is_ignored_heading(next_text):
+                        continue
+                    if any(ch.isdigit() for ch in next_text):
+                        continue
+                    candidates.append((delta_x, tok))
+
+            if not candidates:
                 break
 
-        expanded_findings.append(finding)
+            candidates.sort(key=lambda c: c[0])
+            _, best_tok = candidates[0]
+
+            # Merge into PERSON
+            cur_min_x = min(cur_min_x, best_tok["min_x"])
+            cur_min_y = min(cur_min_y, best_tok["min_y"])
+            cur_max_x = max(cur_max_x, best_tok["max_x"])
+            cur_max_y = max(cur_max_y, best_tok["max_y"])
+            curr_val = f"{curr_val} {best_tok['text']}"
+            curr_finding["value"] = curr_val
+            curr_finding["bbox"] = [
+                [cur_min_x, cur_min_y],
+                [cur_max_x, cur_min_y],
+                [cur_max_x, cur_max_y],
+                [cur_min_x, cur_max_y],
+            ]
+
+        expanded_findings.append(curr_finding)
 
     return expanded_findings
+
+
+def _expand_name_siblings(findings, extracted):
+    return expand_person_surnames(findings, extracted)
 
 
 def analyze_nlp(text, extracted=None):
@@ -288,7 +382,7 @@ def analyze_nlp(text, extracted=None):
         )
 
     if extracted:
-        findings = _expand_name_siblings(findings, extracted)
+        findings = expand_person_surnames(findings, extracted)
 
     return {
         "findings": findings,

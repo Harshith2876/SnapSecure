@@ -134,6 +134,93 @@ class DetectionTests(unittest.TestCase):
         self.assertIn("Available Balance", amounts)
         self.assertEqual("-Rs.12,500.50", amounts["Available Balance"])
 
+    def test_credit_card_rejects_order_txn_prefixes(self):
+        # Order/Txn prefixes must NOT be detected as credit cards
+        text = "TXN12345678901234 ORD-1234567890123456 BK 98765432101234 REF12345678901234"
+        findings = detect_sensitive_data(text)
+        cards = [f for f in findings if f["type"] == "Credit Card"]
+        self.assertEqual(0, len(cards))
+
+        # Genuine credit card must still be detected
+        card_text = "Card: 4111 2222 3333 4444"
+        card_findings = detect_sensitive_data(card_text)
+        cards = [f for f in card_findings if f["type"] == "Credit Card"]
+        self.assertEqual(1, len(cards))
+
+    def test_pan_ocr_typo_tolerance(self):
+        # Allow 'O' in place of '0' for the 4 digits
+        text = "PAN: ABCDE12O4F and XYZPQ98O1K"
+        findings = detect_sensitive_data(text)
+        pans = [f["value"] for f in findings if f["type"] == "PAN Number"]
+        self.assertIn("ABCDE12O4F", pans)
+        self.assertIn("XYZPQ98O1K", pans)
+
+    def test_travel_and_ecommerce_rules(self):
+        text = "Passport: A12 34567, PNR: PNR-1234567890, Order: ORD-ABC123456, Booking: BK-98765432"
+        findings = detect_sensitive_data(text)
+        types = {f["type"] for f in findings}
+        self.assertIn("Passport Number", types)
+        self.assertIn("PNR", types)
+        self.assertIn("Order ID", types)
+
+    def test_multi_token_bounding_box_union_split_otp(self):
+        # RapidOCR splits OTP 531842 into "5318" and "42"
+        extracted = [
+            word("Your", 10, 10, 0, 0, width=30),
+            word("OTP", 45, 10, 0, 1, width=25),
+            word("is", 75, 10, 0, 2, width=15),
+            word("5318", 95, 10, 0, 3, width=35),
+            word("42", 135, 10, 0, 4, width=20),
+        ]
+        findings = detect_sensitive_data("Your OTP is 5318 42", extracted=extracted)
+        otp_findings = [f for f in findings if f["type"] == "OTP" and f.get("bbox")]
+        self.assertGreaterEqual(len(otp_findings), 1)
+        # Master union bbox must span from 95 (start of 5318) to 155 (135+20, end of 42)
+        bbox = otp_findings[0]["bbox"]
+        self.assertEqual(bbox[0][0], 95)   # min_x
+        self.assertEqual(bbox[1][0], 155)  # max_x
+
+    def test_greedy_right_ward_surname_expansion(self):
+        from modules.nlp_analyzer import expand_person_surnames
+        # Entity tagged as PERSON: "RAHUL", with adjacent ALL CAPS tokens "KUMAR" and "SINGH"
+        findings = [{
+            "type": "NLP Person Name",
+            "value": "RAHUL",
+            "bbox": [[10, 20], [60, 20], [60, 40], [10, 40]],
+        }]
+        extracted = [
+            {"text": "RAHUL", "bbox": [[10, 20], [60, 20], [60, 40], [10, 40]]},
+            {"text": "KUMAR", "bbox": [[70, 22], [120, 22], [120, 41], [70, 41]]},
+            {"text": "SINGH", "bbox": [[130, 20], [180, 20], [180, 40], [130, 40]]},
+        ]
+        expanded = expand_person_surnames(findings, extracted)
+        self.assertEqual(1, len(expanded))
+        self.assertEqual("RAHUL KUMAR SINGH", expanded[0]["value"])
+        self.assertEqual(expanded[0]["bbox"][0][0], 10)   # min_x
+        self.assertEqual(expanded[0]["bbox"][1][0], 180)  # max_x
+
+    def test_vertical_address_merging_excludes_pure_anchor_label(self):
+        # Anchor line: "Shipping Details" (pure anchor label)
+        # Address lines below: Flat 402, Banjara Hills, Hyderabad
+        extracted = [
+            word("Shipping", 10, 10, 0, 0, width=50), word("Details", 65, 10, 0, 1, width=40),
+            word("Flat", 10, 40, 1, 0, width=30), word("No", 45, 40, 1, 1, width=20), word("402", 70, 40, 1, 2, width=25),
+            word("Banjara", 10, 65, 2, 0, width=50), word("Hills", 65, 65, 2, 1, width=35),
+            word("Hyderabad", 12, 90, 3, 0, width=60), word("500034", 75, 90, 3, 1, width=45),
+        ]
+        findings = detect_sensitive_data("", extracted=extracted)
+        address_findings = [f for f in findings if f["type"] == "NLP Address"]
+        self.assertGreaterEqual(len(address_findings), 1)
+        merged = address_findings[0]
+        # The word "Shipping Details" should NOT be in the address value
+        self.assertNotIn("Shipping Details", merged["value"])
+        self.assertIn("Flat No 402", merged["value"])
+        self.assertIn("Banjara Hills", merged["value"])
+        self.assertIn("Hyderabad 500034", merged["value"])
+        # Bbox min_y must start at 40 (Flat No 402), NOT at 10 (Shipping Details)
+        self.assertEqual(merged["bbox"][0][1], 40)
+        self.assertEqual(merged["bbox"][2][1], 110)  # max_y (90 + 20)
+
 
 if __name__ == "__main__":
     unittest.main()
