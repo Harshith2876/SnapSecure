@@ -2,7 +2,10 @@
 
 import json
 import os
-import re
+try:
+    import regex as re
+except ImportError:
+    import re
 import threading
 from pathlib import Path
 
