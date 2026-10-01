@@ -7,7 +7,7 @@ RISK_WEIGHTS = {
     "GST Number": 2, "Passport Number": 4, "Date of Birth": 2,
     "IFSC Code": 2, "Transaction ID": 2, "Bank Account Number": 4,
     "Masked Account Number": 2, "OTP": 5, "Password": 5,
-    "NLP Person Name": 1, "NLP Address": 2, "NLP Organization": 1,
+    "NLP Person Name": 1, "ADDRESS": 2, "NLP Address": 2, "NLP Organization": 1,
     "NLP Location": 1, "NLP Date": 1, "ML Sensitive Context": 1,
     "Transaction Amount": 2, "Available Balance": 3,
 }

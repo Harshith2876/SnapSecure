@@ -27,7 +27,7 @@
       "total",
       "bal"
     ],
-    "regex": "(?i)[+-]?\\s*\\(?(?:₹|Rs\\.?|INR|\\?|F|R)\\s*[\\d,]+(?:\\.\\d{1,2})?\\)?",
+    "regex": "(?:[+\\-–—]\\s*)?\\(?(?:₹|Rs\\.?|INR|F|R)\\s*[\\d,]+(?:\\.\\d{1,2})?\\)?",
     "weight": 3,
     "priority": 65,
     "color": "orange",
@@ -37,9 +37,57 @@
     "examples": [
       "₹5000",
       "-Rs.12,500.50",
-      "(INR 450)",
-      "?5,000.00",
+      "–INR 450",
+      "—₹1,200",
       "+F500"
+    ]
+  },
+  {
+    "id": "order_booking_ticket_id",
+    "label": "Order/Booking/Ticket ID",
+    "keywords": [
+      "order",
+      "booking",
+      "ticket",
+      "txn",
+      "ref",
+      "pzp"
+    ],
+    "regex": "\\b(?:BK|ORD|QM|TXN|REF|PZP)[-\\s]*[A-Z0-9]{6,15}\\b",
+    "weight": 3,
+    "priority": 70,
+    "color": "orange",
+    "enabled": true,
+    "source": "client_rule_builder",
+    "sensitivity": "medium",
+    "examples": [
+      "BK-1234567",
+      "ORD-ABC123456",
+      "TXN12345678",
+      "REF-98765432",
+      "PZP-10293847"
+    ]
+  },
+  {
+    "id": "masked_account_number",
+    "label": "Masked Account Number",
+    "keywords": [
+      "account",
+      "a/c",
+      "bank",
+      "acct"
+    ],
+    "regex": "(?<![A-Za-z0-9])[xX*]{4,8}\\d{3,4}\\b",
+    "weight": 3,
+    "priority": 75,
+    "color": "red",
+    "enabled": true,
+    "source": "client_rule_builder",
+    "sensitivity": "high",
+    "examples": [
+      "xxxx1234",
+      "XXXX1234",
+      "******5678"
     ]
   },
   {
@@ -50,7 +98,7 @@
       "credit",
       "debit"
     ],
-    "regex": "(?i)(?<!(?:TXN|ORD|REF|QM|BK)[-\\s]?)\\b(?:\\d[ -]*?){13,16}\\b",
+    "regex": "(?i)(?<!(?:TXN|ORD|REF|QM|BK|PZP)[-\\s]?)\\b(?:\\d[ -]*?){13,16}\\b",
     "weight": 4,
     "priority": 85,
     "color": "red",
@@ -120,30 +168,6 @@
       "PNR-1234567890",
       "PNR:ABC12345",
       "PNR 67890ABC"
-    ]
-  },
-  {
-    "id": "order_booking_ticket_id",
-    "label": "Order/Booking/Ticket ID",
-    "keywords": [
-      "order",
-      "booking",
-      "ticket",
-      "txn",
-      "ref"
-    ],
-    "regex": "(?i)\\b(?:BK|ORD|QM|TXN|REF)[-\\s]*[A-Z0-9]{6,15}\\b",
-    "weight": 3,
-    "priority": 70,
-    "color": "orange",
-    "enabled": true,
-    "source": "client_rule_builder",
-    "sensitivity": "medium",
-    "examples": [
-      "BK-1234567",
-      "ORD-ABC123456",
-      "TXN12345678",
-      "REF-98765432"
     ]
   }
 ]

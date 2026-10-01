@@ -18,6 +18,8 @@ def _normalize_value(text, finding_type=""):
     value = (text or "").lower().strip()
     if finding_type in NUMERIC_TYPES:
         return re.sub(r"[^0-9]", "", value)
+    if finding_type == "Masked Account Number":
+        return re.sub(r"[^a-z0-9*]", "", value)
     if finding_type == "Email":
         value = value.replace("gmaii", "gmail").replace("gmai1", "gmail")
         value = re.sub(r"\.comm\b", ".com", value)
@@ -96,6 +98,7 @@ def _style(finding):
         "Credit Card": (0, 0, 255), "Aadhaar Number": (0, 0, 255),
         "PAN Number": (0, 0, 255), "Passport Number": (0, 0, 255),
         "GST Number": (0, 0, 255), "Bank Account Number": (0, 0, 255),
+        "Masked Account Number": (0, 0, 255),
         "Phone Number": (0, 165, 255), "UPI ID": (0, 165, 255),
         "Email": (0, 255, 255), "IFSC Code": (0, 165, 255),
         "Transaction ID": (255, 140, 0), "Transaction Amount": (255, 140, 0),

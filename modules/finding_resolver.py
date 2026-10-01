@@ -9,9 +9,9 @@ from modules.masker import match_findings_to_regions
 PRIORITY_ORDER = [
     "Password", "OTP", "Credit Card", "Aadhaar Number", "PAN Number",
     "Passport Number", "Passport", "PNR", "GST Number", "UPI ID", "Email", "Phone Number",
-    "Bank Account Number", "IFSC Code", "Transaction ID", "Order ID", "Order/Booking ID",
+    "Bank Account Number", "Masked Account Number", "IFSC Code", "Transaction ID", "Order ID", "Order/Booking ID",
     "Available Balance", "Transaction Amount", "Date of Birth", "Custom Rule", "CV Signature",
-    "NLP Person Name", "NLP Address", "NLP Organization", "ML Sensitive Context",
+    "NLP Person Name", "ADDRESS", "NLP Address", "NLP Organization", "ML Sensitive Context",
 ]
 PRIORITIES = {
     finding_type: len(PRIORITY_ORDER) - index
@@ -41,7 +41,7 @@ SOURCE_PRIORITY = {
 GRANULAR_TYPES = {
     "Password", "OTP", "Credit Card", "Aadhaar Number", "PAN Number",
     "Passport Number", "Passport", "PNR", "GST Number", "UPI ID", "Email", "Phone Number",
-    "Bank Account Number", "IFSC Code", "Transaction ID", "Order ID", "Order/Booking ID",
+    "Bank Account Number", "Masked Account Number", "IFSC Code", "Transaction ID", "Order ID", "Order/Booking ID",
     "Available Balance", "Transaction Amount", "Date of Birth", "CV Signature",
 }
 
@@ -50,7 +50,7 @@ def normalize_finding_value(value):
     normalized = (value or "").lower()
     normalized = normalized.replace("gmaii", "gmail").replace("gmai1", "gmail")
     normalized = re.sub(r"\.comm\b", ".com", normalized)
-    return re.sub(r"[^a-z0-9@]", "", normalized)
+    return re.sub(r"[^a-z0-9@*]", "", normalized)
 
 
 def _canonical_type(finding_type):
@@ -59,7 +59,7 @@ def _canonical_type(finding_type):
     if finding_type in {"Account Number", "Bank Account", "Bank Account Number"}:
         return "Bank Account Number"
     if finding_type in {"ADDRESS", "Address", "NLP Address"}:
-        return "NLP Address"
+        return "ADDRESS"
     if finding_type in {"Passport", "Passport Number"}:
         return "Passport Number"
     return finding_type
