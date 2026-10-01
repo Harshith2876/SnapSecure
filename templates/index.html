@@ -352,13 +352,11 @@
                         <ol class="selected-files" id="selectedFiles" hidden></ol>
                         <span class="selected-note" id="selectedNote"></span>
                     </label>
-                    <label class="mode-select">
-                        OCR mode
-                        <select name="ocr_mode">
-                            <option value="lite" selected>Lite Scan (fast, recommended)</option>
-                            <option value="deep">Deep Scan (thorough, slower)</option>
-                        </select>
-                    </label>
+                    <div class="engine-badge" style="display: flex; align-items: center; gap: 8px; font-size: 0.86rem; color: var(--muted); margin: 8px 0 14px; padding: 8px 12px; background: rgba(105, 240, 199, 0.06); border: 1px solid rgba(105, 240, 199, 0.2); border-radius: 8px;">
+                        <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(105, 240, 199, 0.8);"></span>
+                        <span>Engine: <strong style="color: var(--text);">3-Tier Compute Gate (RapidOCR ONNX)</strong></span>
+                        <input type="hidden" name="ocr_mode" value="rapidocr">
+                    </div>
                     <button type="submit" id="submitButton">Analyze Screenshot</button>
                 </form>
             </aside>
