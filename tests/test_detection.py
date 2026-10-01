@@ -112,6 +112,28 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(bbox[0][1], 10)  # min_y
         self.assertEqual(bbox[2][1], 80)  # max_y (60 + 20)
 
+    def test_aadhaar_slash_boundary_rejection(self):
+        # Slashes around 12-digit references (like UPI/UTR/URLs) must not trigger Aadhaar match
+        text = "Payment Ref: UPI/CR/412345678901/ICICI or https://bank.com/txn/987654321098"
+        findings = detect_sensitive_data(text)
+        aadhaar_findings = [f for f in findings if f["type"] == "Aadhaar Number"]
+        self.assertEqual(0, len(aadhaar_findings))
+
+        # Real Aadhaar with whitespace or hyphen must still be detected
+        valid_text = "My UID is 4123 4567 8901 and another is 9876-5432-1098"
+        valid_findings = detect_sensitive_data(valid_text)
+        valid_aadhaar = [f for f in valid_findings if f["type"] == "Aadhaar Number"]
+        self.assertEqual(2, len(valid_aadhaar))
+
+    def test_hardened_currency_parsing(self):
+        text = "Amount Paid: ?5,000.00\nAvailable Balance: -Rs.12,500.50"
+        findings = detect_sensitive_data(text)
+        amounts = {f["type"]: f["value"] for f in findings if f["type"] in {"Transaction Amount", "Available Balance"}}
+        self.assertIn("Transaction Amount", amounts)
+        self.assertEqual("₹5,000.00", amounts["Transaction Amount"])
+        self.assertIn("Available Balance", amounts)
+        self.assertEqual("-Rs.12,500.50", amounts["Available Balance"])
+
 
 if __name__ == "__main__":
     unittest.main()

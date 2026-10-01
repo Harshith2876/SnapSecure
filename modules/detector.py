@@ -450,10 +450,10 @@ def _append_contextual_matches(findings, finding_type, pattern, text, group_inde
 def _extract_banking_amounts(lines, text):
     """Detect labelled money on the same line or up to three lines below."""
     amount_pattern = re.compile(
-        r"(?<![A-Za-z0-9])(?P<prefix>₹|%|rs\.?|inr)?\s*"
+        r"(?<![/\\A-Za-z0-9])(?P<sign>\+|-)?\s*\(?(?P<prefix>₹|%|rs\.?|inr|\?|F|R)?\s*"
         r"(?P<number>\d{1,2}(?:,\d{2})*,\d{3}(?:\.\d{1,2})?"
         r"|\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?"
-        r"|\d{3,}(?:\.\d{1,2})?)(?![A-Za-z0-9])",
+        r"|\d{1,3}(?:\.\d{2})|\d{3,}(?:\.\d{1,2})?)\)?(?![/\\A-Za-z0-9])",
         flags=re.IGNORECASE,
     )
     transaction_label = re.compile(
@@ -470,13 +470,14 @@ def _extract_banking_amounts(lines, text):
 
     def normalized_amount(match):
         prefix = match.group("prefix") or ""
-        if prefix == "%":
+        sign = match.group("sign") or ""
+        if prefix in {"%", "?", "F", "R"}:
             prefix = "₹"
         elif prefix.lower().startswith("rs"):
             prefix = "Rs."
         elif prefix.lower() == "inr":
             prefix = "INR "
-        return f"{prefix}{match.group('number')}"
+        return f"{sign}{prefix}{match.group('number')}".strip()
 
     for line_index, line in enumerate(source_lines):
         is_balance_line = bool(balance_label.search(line))
@@ -641,7 +642,7 @@ def detect_sensitive_data(text, extracted=None):
     # Scan one visual line at a time. This prevents alternative OCR lines from
     # being joined into fake Aadhaar or card values.
     aadhaar_pattern = re.compile(
-        r"(?<!\d)(?<!\d[ -])\d{4}(?:[ -]?\d{4}){2}(?![ -]?\d)"
+        r"(?<![/\\A-Za-z0-9])\d{4}[\s-]?\d{4}[\s-]?\d{4}(?![/\\A-Za-z0-9])"
     )
     aadhaar = []
     for line in detection_lines:
