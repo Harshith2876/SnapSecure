@@ -35,7 +35,7 @@ from modules.masker import (
 from modules.memory_store import RAM_STORE
 from modules.ml_classifier import _train_classifier
 from modules.nlp_analyzer import _load_spacy_model
-from modules.ocr import extract_text
+from modules.ocr import extract_text, scan_with_patch_optimization
 from modules.preprocessor import decode_image, preprocess_image
 from modules.riskScore import calculate_risk
 
@@ -165,10 +165,9 @@ def analyze_image(image, ocr_mode="lite", progress=None):
     report = progress or (lambda stage: None)
     scan_start = time.perf_counter()
     report("preprocessing")
-    variants = preprocess_image(image)
     report("ocr")
-    extracted, ocr_status = extract_text(
-        variants, mode=ocr_mode, return_status=True, debug=DEBUG_DETECTIONS
+    extracted, ocr_status = scan_with_patch_optimization(
+        image, return_status=True, debug=DEBUG_DETECTIONS
     )
     full_text = _full_ocr_text(extracted)
 
@@ -193,12 +192,8 @@ def analyze_image(image, ocr_mode="lite", progress=None):
     print(
         f"Scan summary: mode={ocr_status.get('mode')} "
         f"total={total_scan_time}s "
-        f"tesseract={ocr_status.get('tesseract_time')}s "
-        f"({ocr_status.get('tesseract_calls')} calls) "
-        f"easyocr={ocr_status.get('easyocr_time')}s "
-        f"({ocr_status.get('easyocr_calls')} calls) "
-        f"confidence={ocr_status.get('tesseract_confidence')} "
-        f"fallback={ocr_status.get('easyocr_fallback_triggered')}"
+        f"ocr={ocr_status.get('total_ocr_time')}s "
+        f"tokens={ocr_status.get('merged_count')}"
     )
     return extracted, findings, risk, context
 

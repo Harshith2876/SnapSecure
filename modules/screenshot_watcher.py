@@ -3,9 +3,9 @@
 Listens for Windows clipboard updates via native Win32 API and file additions
 in the default Screenshots directory via watchdog without polling loops.
 Deduplicates captured screenshots via SHA-256 and holds them strictly in RAM_STORE.
+Includes Tier 1 Foreground Window Title Sniffer with cross-platform safety.
 """
 
-import ctypes
 import hashlib
 import io
 import os
@@ -16,17 +16,68 @@ import webbrowser
 from typing import Dict, Optional
 
 from PIL import Image, ImageGrab
-import win32api
-import win32con
-import win32gui
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from modules.memory_store import RAM_STORE
 
-user32 = ctypes.windll.user32
-WM_CLIPBOARDUPDATE = 0x031D
-WM_DESTROY = 0x0002
+IS_WINDOWS = sys.platform == "win32"
+
+if IS_WINDOWS:
+    import ctypes
+    import win32api
+    import win32con
+    import win32gui
+
+    try:
+        user32 = ctypes.windll.user32
+    except Exception:
+        user32 = None
+
+    WM_CLIPBOARDUPDATE = 0x031D
+    WM_DESTROY = 0x0002
+else:
+    user32 = None
+    WM_CLIPBOARDUPDATE = 0
+    WM_DESTROY = 0
+
+
+ENTERTAINMENT_KEYWORDS = (
+    "spotify", "vlc", "netflix", "youtube", "media player", "disney",
+    "prime video", "steam", "twitch", "itunes", "groove music"
+)
+
+INFRASTRUCTURE_KEYWORDS = (
+    "terminal", "code", ".env", "postman", "aws", "bank", "chrome",
+    "firefox", "edge", "cmd", "powershell", "bash", "putty", "dbeaver",
+    "datagrip", "insomnia", "intellij", "pycharm", "sublime", "notepad"
+)
+
+
+def get_active_window_title() -> str:
+    """Inspect the foreground window title via Win32 API with cross-platform fallback."""
+    if IS_WINDOWS:
+        try:
+            hwnd = win32gui.GetForegroundWindow()
+            if hwnd:
+                return (win32gui.GetWindowText(hwnd) or "").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def check_window_tier(title: str) -> dict:
+    """Tier 1 Sniffer: Classify active window context (<0.1ms)."""
+    t_lower = (title or "").lower()
+    is_entertainment = any(kw in t_lower for kw in ENTERTAINMENT_KEYWORDS)
+    is_infra = any(kw in t_lower for kw in INFRASTRUCTURE_KEYWORDS)
+    bypass = is_entertainment and not is_infra
+    return {
+        "title": title,
+        "is_entertainment": is_entertainment,
+        "is_infrastructure": is_infra,
+        "bypass": bypass,
+    }
 
 
 class ScreenshotWatcher:
@@ -67,22 +118,34 @@ class ScreenshotWatcher:
             self._recent_hashes[hash_val] = now
             return False
 
-    def _handle_detected_image(self, image: Image.Image, source: str = "clipboard") -> None:
-        """Handle newly captured screenshot strictly in RAM without heavy analysis."""
+    def _handle_detected_image(
+        self, image: Image.Image, source: str = "clipboard", force_scan: bool = False
+    ) -> None:
+        """Handle newly captured screenshot strictly in RAM with Tier 1 gate check."""
         if image is None:
             return
 
         try:
+            # Tier 1 Sniffer: Active Foreground Window Check (<0.1ms)
+            window_title = get_active_window_title()
+            tier = check_window_tier(window_title)
+
+            if tier["bypass"] and not force_scan:
+                print(f" [Tier 1 Sniffer] Immediate bypass (<0.1ms) for harmless window: '{window_title}'")
+                return
+
+            if tier["is_infrastructure"]:
+                print(f" [Tier 1 Sniffer] Flagged target infrastructure window: '{window_title}'")
+
             img_hash = self._hash_image(image)
             if self._is_duplicate_and_record(img_hash):
                 return
 
             # Store in RAM with zero disk writes
             scan_id = RAM_STORE.put(image)
-            print(f" [*] Screenshot captured via {source}! Scan ID: {scan_id} (0% CPU lazy mode)")
+            print(f" [*] Screenshot captured via {source}! Scan ID: {scan_id} (Window: '{window_title}')")
 
-            # Lazy evaluation: Do NOT run OCR or ML here.
-            # Trigger immediate desktop notification toast.
+            # Trigger immediate desktop notification toast
             self._show_notification(scan_id)
         except Exception as exc:
             pass
@@ -198,9 +261,12 @@ class ScreenshotWatcher:
     # ---------------------------------------------------------
     def _create_clipboard_listener_window(self) -> None:
         """Register a hidden message-only window and attach clipboard listener."""
+        if not IS_WINDOWS:
+            return
+
         try:
             import pythoncom
-            pythoncom.CoInitialize()  # CRITICAL: Required for background thread OS hooks
+            pythoncom.CoInitialize()
         except ImportError:
             pass
 
@@ -219,7 +285,8 @@ class ScreenshotWatcher:
             0, class_name, "SnapSecureClipboardWatcherWindow", 0, 0, 0, 0, 0,
             win32con.HWND_MESSAGE, 0, wc.hInstance, None,
         )
-        user32.AddClipboardFormatListener(self._hwnd)
+        if user32 and self._hwnd:
+            user32.AddClipboardFormatListener(self._hwnd)
         win32gui.PumpMessages()
 
     def _wnd_proc(self, hwnd, msg, wparam, lparam):
@@ -228,27 +295,28 @@ class ScreenshotWatcher:
             self._on_clipboard_update()
             return 0
         elif msg == WM_DESTROY:
-            try:
-                user32.RemoveClipboardFormatListener(self._hwnd)
-            except Exception:
-                pass
-            win32gui.PostQuitMessage(0)
+            if user32 and self._hwnd:
+                try:
+                    user32.RemoveClipboardFormatListener(self._hwnd)
+                except Exception:
+                    pass
+            if IS_WINDOWS:
+                win32gui.PostQuitMessage(0)
             return 0
-        return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
+        if IS_WINDOWS:
+            return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
+        return 0
 
     def _on_clipboard_update(self) -> None:
         """Handle WM_CLIPBOARDUPDATE event."""
-        # Grab image from clipboard safely with longer delays.
-        # Snipping Tool takes ~100-300ms to release the clipboard lock!
         for attempt in range(6):
             try:
                 time.sleep(0.15)
                 img = ImageGrab.grabclipboard()
                 if isinstance(img, Image.Image):
                     self._handle_detected_image(img, source="clipboard")
-                    return  # Success, exit the loop
+                    return
             except Exception as e:
-                # Un-hide the error so you can see it in the terminal
                 print(f"[DEBUG] Clipboard lock / read fail (Attempt {attempt+1}): {e}")
                 time.sleep(0.1)
 
@@ -287,11 +355,9 @@ class ScreenshotWatcher:
                 if ext not in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
                     return
 
-                # Wait for Windows to finish writing the file to disk
                 for attempt in range(8):
                     try:
                         time.sleep(0.25)
-                        # Ensure the file isn't empty before attempting to open
                         if os.path.getsize(file_path) > 0:
                             with Image.open(file_path) as img:
                                 ram_img = img.copy()
@@ -313,15 +379,14 @@ class ScreenshotWatcher:
             return
         self._running = True
 
-        # Start clipboard listener in daemon thread
-        self._clipboard_thread = threading.Thread(
-            target=self._create_clipboard_listener_window,
-            daemon=True,
-            name="SnapSecureClipboardListener"
-        )
-        self._clipboard_thread.start()
+        if IS_WINDOWS:
+            self._clipboard_thread = threading.Thread(
+                target=self._create_clipboard_listener_window,
+                daemon=True,
+                name="SnapSecureClipboardListener"
+            )
+            self._clipboard_thread.start()
 
-        # Start watchdog filesystem observer
         try:
             self._start_filesystem_watcher()
         except Exception:
@@ -337,9 +402,10 @@ class ScreenshotWatcher:
             except Exception:
                 pass
 
-        if self._hwnd:
+        if IS_WINDOWS and self._hwnd:
             try:
-                user32.RemoveClipboardFormatListener(self._hwnd)
+                if user32:
+                    user32.RemoveClipboardFormatListener(self._hwnd)
                 win32gui.PostMessage(self._hwnd, WM_DESTROY, 0, 0)
             except Exception:
                 pass
