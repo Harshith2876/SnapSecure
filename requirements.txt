@@ -1,11 +1,10 @@
 Flask>=3.0.0
 numpy>=1.26.0
 opencv-python>=4.9.0
-pytesseract>=0.3.10
-easyocr>=1.7.1
+rapidocr-onnxruntime>=1.2.0
 scikit-learn>=1.4.0
 spacy>=3.7.0
-pywin32>=306
+pywin32>=306; sys_platform == 'win32'
 watchdog>=4.0.0
 pillow>=10.0.0
 requests>=2.31.0

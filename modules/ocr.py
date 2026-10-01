@@ -1,78 +1,59 @@
-"""Hybrid Tesseract + EasyOCR extraction using only in-memory image arrays."""
+"""High-performance RapidOCR extraction using in-memory image arrays."""
 
 import os
 import re
-import shutil
 import threading
 import time
 from difflib import SequenceMatcher
 
-import pytesseract
-from pytesseract import Output
+import cv2
+import numpy as np
 
 
-_EASYOCR_READER = None
-_EASYOCR_ERROR = None
-_EASYOCR_LOCK = threading.Lock()
-# The single shared EasyOCR/PyTorch reader is not documented as safe for
-# simultaneous readtext() calls. Batch scans run in worker threads, so EasyOCR
-# inference is serialized here while Tesseract calls (separate processes)
-# still run concurrently.
-_EASYOCR_INFER_LOCK = threading.Lock()
+_RAPIDOCR_ENGINE = None
+_RAPIDOCR_LOCK = threading.Lock()
 
-# Confidence (0-100, same scale pytesseract reports) below which Lite Scan
-# falls back to EasyOCR. Configurable without a code change; tune this
-# against real scans rather than guessing.
-LITE_FALLBACK_CONFIDENCE_THRESHOLD = float(
-    os.environ.get("SNAPSECURE_LITE_OCR_THRESHOLD", "65")
-)
 
-# The EasyOCR-eligible variant Lite Scan tries first. "original" needs no
-# denoise/threshold work before the OCR call itself, so it's the cheapest of
-# the three variants Deep Scan runs EasyOCR on (original, grayscale_contrast,
-# adaptive) — see modules/preprocessor.py for how those variants are built.
-LITE_FALLBACK_VARIANT_NAME = "original"
+def _get_rapidocr_engine():
+    """Thread-safe singleton for RapidOCR ONNX model initialization."""
+    global _RAPIDOCR_ENGINE
+    if _RAPIDOCR_ENGINE is not None:
+        return _RAPIDOCR_ENGINE
+    with _RAPIDOCR_LOCK:
+        if _RAPIDOCR_ENGINE is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _RAPIDOCR_ENGINE = RapidOCR()
+    return _RAPIDOCR_ENGINE
 
 
 def _configure_tesseract():
-    configured = os.environ.get("TESSERACT_CMD")
-    candidates = [
-        configured,
-        shutil.which("tesseract"),
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-        "/usr/bin/tesseract",
-        "/usr/local/bin/tesseract",
-    ]
-    for path in candidates:
-        if path and os.path.exists(path):
-            pytesseract.pytesseract.tesseract_cmd = path
-            return path
+    """Legacy stub kept for backwards compatibility."""
     return None
 
 
-def _get_easyocr_reader():
-    """Load EasyOCR once. Import/model failures are a non-fatal fallback."""
-    global _EASYOCR_READER, _EASYOCR_ERROR
-    if _EASYOCR_READER is not None or _EASYOCR_ERROR is not None:
-        return _EASYOCR_READER
-
-    with _EASYOCR_LOCK:
-        if _EASYOCR_READER is not None or _EASYOCR_ERROR is not None:
-            return _EASYOCR_READER
-        try:
-            import easyocr
-
-            use_gpu = os.environ.get("EASYOCR_GPU", "0").lower() in {"1", "true", "yes"}
-            _EASYOCR_READER = easyocr.Reader(["en"], gpu=use_gpu, verbose=False)
-        except Exception as exc:  # EasyOCR/PyTorch is intentionally optional.
-            _EASYOCR_ERROR = str(exc)
-    return _EASYOCR_READER
-
-
-def _scale_bbox(bbox, scale):
-    scale = float(scale or 1.0)
-    return [[float(x) / scale, float(y) / scale] for x, y in bbox]
+def _prepare_image(image_source):
+    """Normalize various image inputs into a BGR numpy array."""
+    if isinstance(image_source, np.ndarray):
+        return image_source
+    if isinstance(image_source, (bytes, bytearray, memoryview)):
+        encoded = np.frombuffer(image_source, dtype=np.uint8)
+        image = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError("Unable to decode image bytes.")
+        return image
+    if isinstance(image_source, (str, os.PathLike)):
+        image = cv2.imread(os.fspath(image_source), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Unable to read image from path: {image_source}")
+        return image
+    if hasattr(image_source, "convert"):  # PIL Image
+        rgb = np.array(image_source.convert("RGB"))
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    if isinstance(image_source, dict) and "image" in image_source:
+        return _prepare_image(image_source["image"])
+    if isinstance(image_source, (list, tuple)) and len(image_source) > 0:
+        return _prepare_image(image_source[0])
+    raise ValueError(f"Unsupported image source type: {type(image_source)}")
 
 
 def _rect(bbox):
@@ -131,83 +112,6 @@ def _remove_close_duplicates(items):
     return kept
 
 
-def _tesseract_words(variant, confidence_floor=0.25, confidence_samples=None):
-    """Extract words via Tesseract.
-
-    ``confidence_samples``, when given a list, is appended with the raw
-    per-word confidence (0-1, before ``confidence_floor`` is applied) for
-    every word Tesseract actually read. This reuses the single
-    ``image_to_data`` call already made here — Lite Scan's fallback decision
-    is built from these samples instead of issuing a second Tesseract pass.
-    """
-    image = variant["image"]
-    scale = variant.get("scale", 1.0)
-    name = variant.get("name", "variant")
-    config = "--oem 3 --psm 11" if name in {"original", "inverted"} else "--oem 3 --psm 6"
-    data = pytesseract.image_to_data(image, output_type=Output.DICT, config=config)
-    results = []
-    for index, raw_text in enumerate(data.get("text", [])):
-        text = " ".join((raw_text or "").split())
-        try:
-            confidence = float(data["conf"][index]) / 100.0
-        except (TypeError, ValueError):
-            confidence = -1.0
-        if confidence_samples is not None and text and confidence >= 0:
-            confidence_samples.append(confidence)
-        if not text or confidence < confidence_floor:
-            continue
-        left = data["left"][index]
-        top = data["top"][index]
-        right = left + data["width"][index]
-        bottom = top + data["height"][index]
-        results.append(
-            {
-                "text": text,
-                "bbox": _scale_bbox(
-                    [[left, top], [right, top], [right, bottom], [left, bottom]], scale
-                ),
-                "confidence": max(0.0, min(1.0, confidence)),
-                "engine": "tesseract",
-                "line_key": (
-                    "tesseract",
-                    name,
-                    data["block_num"][index],
-                    data["par_num"][index],
-                    data["line_num"][index],
-                ),
-                "word_index": int(data["word_num"][index]),
-            }
-        )
-    return results
-
-
-def _easyocr_items(reader, variant, confidence_floor=0.32):
-    image = variant["image"]
-    scale = variant.get("scale", 1.0)
-    results = []
-    with _EASYOCR_INFER_LOCK:
-        raw_results = reader.readtext(image, detail=1, paragraph=False)
-    for index, result in enumerate(raw_results):
-        if len(result) != 3:
-            continue
-        bbox, raw_text, confidence = result
-        text = " ".join((raw_text or "").split())
-        confidence = float(confidence or 0.0)
-        if not text or confidence < confidence_floor:
-            continue
-        results.append(
-            {
-                "text": text,
-                "bbox": _scale_bbox(bbox, scale),
-                "confidence": max(0.0, min(1.0, confidence)),
-                "engine": "easyocr",
-                "line_key": ("easyocr", variant.get("name"), index),
-                "word_index": index,
-            }
-        )
-    return results
-
-
 def _complete_pattern_bonus(text):
     """Give complete useful values a small advantage over partial fragments."""
     compact = re.sub(r"\s+", "", text or "")
@@ -228,18 +132,12 @@ def _useful_score(item):
     score = float(item.get("confidence", 0.0)) * useful_length
     score += _complete_pattern_bonus(text)
     if re.match(r"\s*[₹%]", text):
-        # Tesseract often reads the rupee symbol as %. Keep that useful clue.
         score += 4
     return score
 
 
 def _select_best_line_items(items):
-    """Choose one non-overlapping OCR reading for a visual text line.
-
-    Different image variants often place several alternative readings on the
-    same pixels. This small dynamic-programming pass chooses the combination
-    with the best total confidence instead of joining every alternative.
-    """
+    """Choose non-overlapping OCR readings for a visual text line."""
     ordered = sorted(items, key=lambda item: (_rect(item["bbox"])[2], _rect(item["bbox"])[0]))
     best_scores = [0.0]
     best_paths = [[]]
@@ -266,41 +164,8 @@ def _select_best_line_items(items):
     return best_paths[-1]
 
 
-def _average_confidence_percentage(confidence_samples):
-    """Existing Tesseract per-word confidence, averaged to a 0-100 score.
-
-    Uses every word Tesseract read (including ones later dropped by
-    ``confidence_floor``), so a page with lots of low-confidence noise scores
-    low even if a handful of words happened to be crisp.
-    """
-    if not confidence_samples:
-        return 0.0
-    return round(sum(confidence_samples) / len(confidence_samples) * 100, 1)
-
-
-def merge_ocr_results(ocr_results, debug=False):
-    """Merge overlapping OCR variants before sensitive-data detection."""
-    useful_results = [item for item in ocr_results if _normalized(item.get("text", ""))]
-    close_duplicates_removed = _remove_close_duplicates(useful_results)
-    line_assigned = _assign_spatial_lines(close_duplicates_removed)
-    grouped = {}
-    for item in line_assigned:
-        grouped.setdefault(item["line_key"], []).append(item)
-
-    merged = []
-    for line_items in grouped.values():
-        merged.extend(_select_best_line_items(line_items))
-
-    merged = _assign_spatial_lines(merged)
-    if debug:
-        print(f"OCR candidates: {len(ocr_results)}")
-        print(f"OCR results after merge: {len(merged)}")
-        print(f"OCR duplicates removed: {len(ocr_results) - len(merged)}")
-    return merged
-
-
 def _assign_spatial_lines(items):
-    """Give merged engines a shared, stable line ordering."""
+    """Give extracted tokens a shared, stable spatial line ordering."""
     lines = []
     for item in sorted(items, key=lambda value: (_rect(value["bbox"])[1], _rect(value["bbox"])[0])):
         x1, y1, x2, y2 = _rect(item["bbox"])
@@ -333,137 +198,127 @@ def _assign_spatial_lines(items):
     return output
 
 
-def extract_text(image_variants, mode="lite", return_status=False, debug=False):
-    """Run the OCR pipeline and return the common OCR item format.
+def merge_ocr_results(ocr_results, debug=False):
+    """Merge overlapping OCR variants before sensitive-data detection."""
+    useful_results = [item for item in ocr_results if _normalized(item.get("text", ""))]
+    close_duplicates_removed = _remove_close_duplicates(useful_results)
+    line_assigned = _assign_spatial_lines(close_duplicates_removed)
+    grouped = {}
+    for item in line_assigned:
+        grouped.setdefault(item["line_key"], []).append(item)
 
-    ``mode="lite"`` (default): Tesseract runs across every preprocessing
-    variant first (unchanged from Deep). If the resulting confidence is at
-    or above ``LITE_FALLBACK_CONFIDENCE_THRESHOLD``, EasyOCR is skipped
-    entirely. Otherwise EasyOCR runs once, on the cheapest EasyOCR-eligible
-    variant only (see ``LITE_FALLBACK_VARIANT_NAME``).
+    merged = []
+    for line_items in grouped.values():
+        merged.extend(_select_best_line_items(line_items))
 
-    ``mode="deep"``: the original full hybrid pipeline, unchanged — Tesseract
-    across every preprocessing variant plus EasyOCR across every
-    EasyOCR-eligible variant (original, grayscale_contrast, adaptive). Any
-    other/legacy mode value (e.g. the removed "auto" and "handwriting"
-    modes) is treated as "deep" so nothing silently loses OCR coverage.
+    merged = _assign_spatial_lines(merged)
+    if debug:
+        print(f"OCR candidates: {len(ocr_results)}")
+        print(f"OCR results after merge: {len(merged)}")
+    return merged
+
+
+def _convert_rapidocr_result(raw_result):
+    """Convert RapidOCR native polygon outputs [[[x1,y1],[x2,y2],[x3,y3],[x4,y4]], text, conf]
+    into the standard token dictionary format with line_key and word_index.
     """
-    if isinstance(image_variants, dict):
-        image_variants = [image_variants]
-    image_variants = list(image_variants or [])
-    if not image_variants:
-        raise ValueError("No preprocessed image variants were supplied to OCR.")
+    if not raw_result:
+        return []
 
-    lite_mode = mode == "lite"
-    easy_names = {"original", "grayscale_contrast", "adaptive"}
+    items = []
+    for entry in raw_result:
+        if not entry or len(entry) < 3:
+            continue
+        polygon, raw_text, raw_conf = entry[0], entry[1], entry[2]
+        text = " ".join((raw_text or "").split())
+        if not text:
+            continue
+        try:
+            confidence = max(0.0, min(1.0, float(raw_conf)))
+        except (TypeError, ValueError):
+            confidence = 0.0
 
-    all_items = []
-    tesseract_path = _configure_tesseract()
-    tesseract_error = None
-    tesseract_calls = 0
-    tesseract_time = 0.0
-    confidence_samples = []
-    if tesseract_path:
-        for variant in image_variants:
-            try:
-                start = time.perf_counter()
-                all_items.extend(
-                    _tesseract_words(variant, confidence_samples=confidence_samples)
-                )
-                tesseract_time += time.perf_counter() - start
-                tesseract_calls += 1
-            except Exception as exc:
-                tesseract_error = str(exc)
-    else:
-        tesseract_error = "Tesseract executable was not found"
+        xs = [float(p[0]) for p in polygon]
+        ys = [float(p[1]) for p in polygon]
+        x1, x2 = min(xs), max(xs)
+        y1, y2 = min(ys), max(ys)
+        w = max(1.0, x2 - x1)
 
-    tesseract_confidence = _average_confidence_percentage(confidence_samples)
-
-    easy_error = _EASYOCR_ERROR
-    easyocr_calls = 0
-    easyocr_time = 0.0
-    fallback_triggered = None
-    reader = None
-
-    if lite_mode:
-        fallback_triggered = tesseract_confidence < LITE_FALLBACK_CONFIDENCE_THRESHOLD
-        if fallback_triggered:
-            reader = _get_easyocr_reader()
-            easy_error = _EASYOCR_ERROR
-            fallback_variant = next(
-                (v for v in image_variants if v.get("name") == LITE_FALLBACK_VARIANT_NAME),
-                None,
-            )
-            if reader and fallback_variant is not None:
-                try:
-                    start = time.perf_counter()
-                    all_items.extend(_easyocr_items(reader, fallback_variant, 0.30))
-                    easyocr_time += time.perf_counter() - start
-                    easyocr_calls += 1
-                except Exception as exc:
-                    easy_error = str(exc)
-            print(
-                "Lite Scan:\n"
-                f"Tesseract confidence = {tesseract_confidence}\n"
-                "EasyOCR fallback triggered"
-            )
+        words = text.split()
+        if len(words) <= 1:
+            items.append({
+                "text": text,
+                "bbox": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+                "confidence": confidence,
+                "engine": "rapidocr",
+            })
         else:
-            reader = _EASYOCR_READER  # reflect availability without forcing a load
-            print(
-                "Lite Scan:\n"
-                f"Tesseract confidence = {tesseract_confidence}\n"
-                "EasyOCR fallback skipped"
-            )
-    else:
-        reader = _get_easyocr_reader()
-        easy_error = _EASYOCR_ERROR
-        if reader:
-            for variant in image_variants:
-                if variant.get("name") not in easy_names:
-                    continue
-                try:
-                    start = time.perf_counter()
-                    all_items.extend(_easyocr_items(reader, variant, 0.30))
-                    easyocr_time += time.perf_counter() - start
-                    easyocr_calls += 1
-                except Exception as exc:
-                    easy_error = str(exc)
+            total_len = len(text)
+            current_idx = 0
+            for word in words:
+                start_char = text.find(word, current_idx)
+                if start_char == -1:
+                    start_char = current_idx
+                end_char = start_char + len(word)
+                current_idx = end_char
 
-    if not all_items:
-        details = "; ".join(value for value in (tesseract_error, easy_error) if value)
-        raise RuntimeError(
-            "No OCR engine could extract text. Install Tesseract or EasyOCR. " + details
-        )
+                wx1 = x1 + (w * (start_char / max(1, total_len)))
+                wx2 = x1 + (w * (end_char / max(1, total_len)))
+                items.append({
+                    "text": word,
+                    "bbox": [[wx1, y1], [wx2, y1], [wx2, y2], [wx1, y2]],
+                    "confidence": confidence,
+                    "engine": "rapidocr",
+                })
 
-    raw_count = len(all_items)
-    extracted = merge_ocr_results(all_items, debug=debug)
-    engines = sorted({item["engine"] for item in extracted})
-    if engines == ["easyocr", "tesseract"]:
-        label = "Tesseract + EasyOCR"
-    elif engines == ["easyocr"]:
-        label = "EasyOCR only (Tesseract unavailable)"
-    else:
-        label = "Tesseract fallback only"
+    return _assign_spatial_lines(items)
+
+
+def extract_text_from_image(image_cv_or_path, return_status=False, debug=False):
+    """Run RapidOCR on an image and return standardized tokens.
+
+    Parameters:
+        image_cv_or_path: BGR numpy array, image bytes, file path, or PIL Image.
+        return_status (bool): If True, returns a tuple of (extracted_items, status_dict).
+        debug (bool): If True, prints extraction diagnostic logs.
+
+    Returns:
+        list[dict] or tuple[list[dict], dict]: Standardized token objects with
+        keys 'text', 'bbox', 'confidence', 'engine', 'line_key', 'word_index'.
+    """
+    start_time = time.perf_counter()
+    image = _prepare_image(image_cv_or_path)
+    if image is None or image.size == 0:
+        raise ValueError("Invalid image supplied for OCR extraction.")
+
+    engine = _get_rapidocr_engine()
+    raw_result, _elapse = engine(image)
+    ocr_time = round(time.perf_counter() - start_time, 4)
+
+    extracted = _convert_rapidocr_result(raw_result)
+
+    if debug:
+        print(f"[RapidOCR] Extracted {len(extracted)} tokens in {ocr_time*1000:.1f}ms")
 
     status = {
-        "label": label,
-        "engines": engines,
-        "easyocr_available": reader is not None,
-        "message": (
-            "Hybrid OCR active."
-            if reader is not None and tesseract_path
-            else "EasyOCR is optional; continuing with the available OCR engine."
-        ),
-        "raw_count": raw_count,
+        "label": "RapidOCR",
+        "engines": ["rapidocr"],
+        "mode": "rapidocr",
+        "raw_count": len(raw_result) if raw_result else 0,
         "merged_count": len(extracted),
-        "mode": "lite" if lite_mode else "deep",
-        "tesseract_confidence": tesseract_confidence,
-        "tesseract_calls": tesseract_calls,
-        "tesseract_time": round(tesseract_time, 3),
-        "easyocr_calls": easyocr_calls,
-        "easyocr_time": round(easyocr_time, 3),
-        "easyocr_fallback_triggered": fallback_triggered,
-        "fallback_threshold": LITE_FALLBACK_CONFIDENCE_THRESHOLD if lite_mode else None,
-        "total_ocr_time": round(tesseract_time + easyocr_time, 3),
+        "total_ocr_time": ocr_time,
+        "rapidocr_time": ocr_time,
+        "tesseract_time": 0.0,
+        "easyocr_time": 0.0,
+        "tesseract_calls": 0,
+        "easyocr_calls": 0,
+        "tesseract_confidence": 100.0,
+        "easyocr_fallback_triggered": False,
+        "message": "RapidOCR active.",
     }
     return (extracted, status) if return_status else extracted
+
+
+def extract_text(image_variants, mode="lite", return_status=False, debug=False):
+    """Backward-compatible entry point routing to RapidOCR."""
+    return extract_text_from_image(image_variants, return_status=return_status, debug=debug)
