@@ -1,4 +1,4 @@
-"""High-performance RapidOCR extraction and morphological patch optimization."""
+"""High-performance RapidOCR extraction using raw RGB full-frame matrix scanning and boundary padding."""
 
 import os
 import re
@@ -32,23 +32,25 @@ def _configure_tesseract():
 
 
 def _prepare_image(image_source):
-    """Normalize various image inputs into a BGR numpy array."""
+    """Normalize various image inputs into an uncompressed raw RGB numpy array."""
     if isinstance(image_source, np.ndarray):
+        if len(image_source.shape) == 3 and image_source.shape[2] == 3:
+            # OpenCV loads as BGR by default; RapidOCR expects RGB
+            return cv2.cvtColor(image_source, cv2.COLOR_BGR2RGB)
         return image_source
     if isinstance(image_source, (bytes, bytearray, memoryview)):
         encoded = np.frombuffer(image_source, dtype=np.uint8)
-        image = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
-        if image is None:
+        bgr = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+        if bgr is None:
             raise ValueError("Unable to decode image bytes.")
-        return image
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     if isinstance(image_source, (str, os.PathLike)):
-        image = cv2.imread(os.fspath(image_source), cv2.IMREAD_COLOR)
-        if image is None:
+        bgr = cv2.imread(os.fspath(image_source), cv2.IMREAD_COLOR)
+        if bgr is None:
             raise ValueError(f"Unable to read image from path: {image_source}")
-        return image
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     if hasattr(image_source, "convert"):  # PIL Image
-        rgb = np.array(image_source.convert("RGB"))
-        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        return np.array(image_source.convert("RGB"))
     if isinstance(image_source, dict) and "image" in image_source:
         return _prepare_image(image_source["image"])
     if isinstance(image_source, (list, tuple)) and len(image_source) > 0:
@@ -218,9 +220,13 @@ def merge_ocr_results(ocr_results, debug=False):
     return merged
 
 
-def _convert_rapidocr_result(raw_result):
+def _convert_rapidocr_result(raw_result, img_w=10000.0, img_h=10000.0):
     """Convert RapidOCR native polygon outputs [[[x1,y1],[x2,y2],[x3,y3],[x4,y4]], text, conf]
-    into the standard token dictionary format with line_key and word_index.
+    into standard token dictionaries with character-slice offset interpolation and protective boundary padding:
+        x_padded = max(0, x - 6)
+        y_padded = max(0, y - 3)
+        w_padded = min(image_width - x_padded, w + 12)
+        h_padded = min(image_height - y_padded, h + 6)
     """
     if not raw_result:
         return []
@@ -243,30 +249,54 @@ def _convert_rapidocr_result(raw_result):
         x1, x2 = min(xs), max(xs)
         y1, y2 = min(ys), max(ys)
         w = max(1.0, x2 - x1)
+        h = max(1.0, y2 - y1)
 
-        words = text.split()
-        if len(words) <= 1:
+        token_matches = list(re.finditer(r"\S+", text))
+        total_len = len(text)
+
+        if len(token_matches) <= 1:
+            # Full line protective padding
+            x_pad = max(0.0, x1 - 6.0)
+            y_pad = max(0.0, y1 - 3.0)
+            w_pad = min(img_w - x_pad, w + 12.0)
+            h_pad = min(img_h - y_pad, h + 6.0)
+
             items.append({
                 "text": text,
-                "bbox": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+                "bbox": [
+                    [x_pad, y_pad],
+                    [x_pad + w_pad, y_pad],
+                    [x_pad + w_pad, y_pad + h_pad],
+                    [x_pad, y_pad + h_pad],
+                ],
                 "confidence": confidence,
                 "engine": "rapidocr",
             })
         else:
-            total_len = len(text)
-            current_idx = 0
-            for word in words:
-                start_char = text.find(word, current_idx)
-                if start_char == -1:
-                    start_char = current_idx
-                end_char = start_char + len(word)
-                current_idx = end_char
+            # Character-slice offset interpolation for granular substring boundaries
+            for match in token_matches:
+                tok_text = match.group()
+                start_char = match.start()
+                end_char = match.end()
 
-                wx1 = x1 + (w * (start_char / max(1, total_len)))
-                wx2 = x1 + (w * (end_char / max(1, total_len)))
+                tok_x1 = x1 + (w * (start_char / max(1, total_len)))
+                tok_x2 = x1 + (w * (end_char / max(1, total_len)))
+                tok_w = max(1.0, tok_x2 - tok_x1)
+
+                # Protective boundary padding per token
+                tx_pad = max(0.0, tok_x1 - 6.0)
+                ty_pad = max(0.0, y1 - 3.0)
+                tw_pad = min(img_w - tx_pad, tok_w + 12.0)
+                th_pad = min(img_h - ty_pad, h + 6.0)
+
                 items.append({
-                    "text": word,
-                    "bbox": [[wx1, y1], [wx2, y1], [wx2, y2], [wx1, y2]],
+                    "text": tok_text,
+                    "bbox": [
+                        [tx_pad, ty_pad],
+                        [tx_pad + tw_pad, ty_pad],
+                        [tx_pad + tw_pad, ty_pad + th_pad],
+                        [tx_pad, ty_pad + th_pad],
+                    ],
                     "confidence": confidence,
                     "engine": "rapidocr",
                 })
@@ -275,10 +305,10 @@ def _convert_rapidocr_result(raw_result):
 
 
 def extract_text_from_image(image_cv_or_path, return_status=False, debug=False):
-    """Run RapidOCR on an entire image and return standardized tokens.
+    """Run RapidOCR directly on an uncompressed raw RGB NumPy image in a single full-frame matrix pass.
 
     Parameters:
-        image_cv_or_path: BGR numpy array, image bytes, file path, or PIL Image.
+        image_cv_or_path: BGR/RGB numpy array, image bytes, file path, or PIL Image.
         return_status (bool): If True, returns a tuple of (extracted_items, status_dict).
         debug (bool): If True, prints extraction diagnostic logs.
 
@@ -287,21 +317,23 @@ def extract_text_from_image(image_cv_or_path, return_status=False, debug=False):
         keys 'text', 'bbox', 'confidence', 'engine', 'line_key', 'word_index'.
     """
     start_time = time.perf_counter()
-    image = _prepare_image(image_cv_or_path)
-    if image is None or image.size == 0:
+    image_rgb = _prepare_image(image_cv_or_path)
+    if image_rgb is None or image_rgb.size == 0:
         raise ValueError("Invalid image supplied for OCR extraction.")
 
+    img_h, img_w = image_rgb.shape[:2]
+
     engine = _get_rapidocr_engine()
-    raw_result, _elapse = engine(image)
+    raw_result, _elapse = engine(image_rgb)
     ocr_time = round(time.perf_counter() - start_time, 4)
 
-    extracted = _convert_rapidocr_result(raw_result)
+    extracted = _convert_rapidocr_result(raw_result, img_w=float(img_w), img_h=float(img_h))
 
     if debug:
-        print(f"[RapidOCR Full Scan] Extracted {len(extracted)} tokens in {ocr_time*1000:.1f}ms")
+        print(f"[RapidOCR Full-Frame] Extracted {len(extracted)} tokens in {ocr_time*1000:.1f}ms")
 
     status = {
-        "label": "RapidOCR",
+        "label": "RapidOCR (Raw RGB)",
         "engines": ["rapidocr"],
         "mode": "rapidocr_full",
         "raw_count": len(raw_result) if raw_result else 0,
@@ -314,96 +346,16 @@ def extract_text_from_image(image_cv_or_path, return_status=False, debug=False):
         "easyocr_calls": 0,
         "tesseract_confidence": 100.0,
         "easyocr_fallback_triggered": False,
-        "message": "RapidOCR full-scan active.",
+        "message": "RapidOCR raw RGB full-frame active.",
     }
     return (extracted, status) if return_status else extracted
 
 
 def scan_with_patch_optimization(image_cv_or_path, return_status=False, debug=False):
-    """Run morphological candidate region extraction and cropped patch RapidOCR.
-
-    If candidate edge detection detects an overcrowded layout (>65% coverage) or
-    0 candidate contours, falls back directly to full-scan RapidOCR.
-    When candidate patches are valid, crops each region, runs RapidOCR, and re-maps
-    local bounding coordinates back to global canvas space:
-        X_global = X_patch_origin + x_local
-        Y_global = Y_patch_origin + y_local
-    """
-    from modules.preprocessor import extract_text_regions
-
-    start_time = time.perf_counter()
-    image = _prepare_image(image_cv_or_path)
-    if image is None or image.size == 0:
-        raise ValueError("Invalid image supplied for patch-optimized OCR extraction.")
-
-    patches, fallback_full_scan = extract_text_regions(image)
-
-    # Fail-safe full scan fallback
-    if fallback_full_scan or not patches:
-        if debug:
-            print("[Patch Optimization] Fallback to full-scan RapidOCR triggered.")
-        return extract_text_from_image(image, return_status=return_status, debug=debug)
-
-    engine = _get_rapidocr_engine()
-    all_items = []
-    patch_time_start = time.perf_counter()
-
-    for x1, y1, x2, y2 in patches:
-        crop = image[y1:y2, x1:x2]
-        if crop.size == 0 or crop.shape[0] < 4 or crop.shape[1] < 4:
-            continue
-
-        raw_result, _ = engine(crop)
-        if not raw_result:
-            continue
-
-        for entry in raw_result:
-            if not entry or len(entry) < 3:
-                continue
-            local_polygon, raw_text, raw_conf = entry[0], entry[1], entry[2]
-            # Zero Coordinate Drift linear re-mapping:
-            # X_global = X_patch_origin + x_local
-            # Y_global = Y_patch_origin + y_local
-            global_polygon = [[float(px + x1), float(py + y1)] for px, py in local_polygon]
-            converted = _convert_rapidocr_result([(global_polygon, raw_text, raw_conf)])
-            all_items.extend(converted)
-
-    # If patch scanning yielded zero items, fallback to full-scan to avoid dropped credentials
-    if not all_items:
-        if debug:
-            print("[Patch Optimization] 0 items from crops, falling back to full-scan.")
-        return extract_text_from_image(image, return_status=return_status, debug=debug)
-
-    merged = merge_ocr_results(all_items, debug=debug)
-    extracted = _assign_spatial_lines(merged)
-    total_time = round(time.perf_counter() - start_time, 4)
-
-    if debug:
-        print(
-            f"[Patch Optimization] Processed {len(patches)} patches in "
-            f"{total_time*1000:.1f}ms -> {len(extracted)} tokens."
-        )
-
-    status = {
-        "label": "RapidOCR (Patch Optimized)",
-        "engines": ["rapidocr"],
-        "mode": "rapidocr_patch_optimized",
-        "patch_count": len(patches),
-        "raw_count": len(all_items),
-        "merged_count": len(extracted),
-        "total_ocr_time": total_time,
-        "rapidocr_time": total_time,
-        "tesseract_time": 0.0,
-        "easyocr_time": 0.0,
-        "tesseract_calls": 0,
-        "easyocr_calls": 0,
-        "tesseract_confidence": 100.0,
-        "easyocr_fallback_triggered": False,
-        "message": "RapidOCR patch-optimized active.",
-    }
-    return (extracted, status) if return_status else extracted
+    """Direct single-pass full-frame RapidOCR scanner (eliminates sequential patch crop overhead)."""
+    return extract_text_from_image(image_cv_or_path, return_status=return_status, debug=debug)
 
 
 def extract_text(image_variants, mode="lite", return_status=False, debug=False):
-    """Unified entry point routing to patch-optimized RapidOCR."""
-    return scan_with_patch_optimization(image_variants, return_status=return_status, debug=debug)
+    """Unified entry point routing to raw RGB full-frame RapidOCR."""
+    return extract_text_from_image(image_variants, return_status=return_status, debug=debug)
