@@ -172,7 +172,7 @@ def analyze_image(image, ocr_mode="lite", progress=None):
     full_text = _full_ocr_text(extracted)
 
     report("detecting")
-    findings = detect_sensitive_data(full_text, extracted)
+    findings = detect_sensitive_data(full_text, extracted, image=image)
     findings.extend(detect_layout_sensitive_data(extracted))
     findings.extend(detect_custom_rules(full_text, extracted))
 

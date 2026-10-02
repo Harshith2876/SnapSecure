@@ -184,12 +184,33 @@ def _bbox_for_match(line, compiled):
             match = compiled.search(text) or compiled.search(re.sub(r"\s+", "", text))
             if not match:
                 continue
-            boxes = [item["bbox"] for item in span]
+            match_val = match.group(1).strip() if (match.lastindex and match.group(1)) else match.group(0).strip()
+            if not match_val:
+                continue
+
+            # If capture group is present, bound only the tokens covering the capture group
+            if match.lastindex and match.group(1) and match.start(1) is not None:
+                m_start, m_end = match.start(1), match.end(1)
+                tok_boxes = []
+                cur_pos = 0
+                for it in span:
+                    tok_len = len(it.get("text", ""))
+                    tok_start = cur_pos
+                    tok_end = cur_pos + tok_len
+                    if tok_start < m_end and tok_end > m_start and it.get("bbox"):
+                        tok_boxes.append(it["bbox"])
+                    cur_pos = tok_end + 1
+                boxes = tok_boxes or [item["bbox"] for item in span if item.get("bbox")]
+            else:
+                boxes = [item["bbox"] for item in span if item.get("bbox")]
+
+            if not boxes:
+                continue
             x1 = min(min(point[0] for point in box) for box in boxes)
             y1 = min(min(point[1] for point in box) for box in boxes)
             x2 = max(max(point[0] for point in box) for box in boxes)
             y2 = max(max(point[1] for point in box) for box in boxes)
-            candidates.append((len(span), match.group(0), [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]))
+            candidates.append((len(span), match_val, [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]))
     return min(candidates, key=lambda value: value[0]) if candidates else None
 
 
@@ -206,6 +227,8 @@ def detect_custom_rules(text, extracted=None, rules=None):
             continue
 
         def append_match(value, bbox=None, source="client_rule_builder"):
+            if not value:
+                return
             key = (rule.get("id"), re.sub(r"\W", "", value).lower())
             if key in seen:
                 return
@@ -250,7 +273,7 @@ def detect_custom_rules(text, extracted=None, rules=None):
 
         # Full text catches values when an OCR engine returned a paragraph box.
         for match in compiled.finditer(text or ""):
-            value = match.group(0)
+            value = match.group(1).strip() if (match.lastindex and match.group(1)) else match.group(0).strip()
             append_match(value)
     return findings
 

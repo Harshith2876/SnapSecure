@@ -1,5 +1,53 @@
 [
   {
+    "id": "verification_code",
+    "label": "OTP",
+    "keywords": [
+      "otp",
+      "verification code",
+      "security code",
+      "code",
+      "one-time password",
+      "pin"
+    ],
+    "regex": "(?i)(?:email\\s+)?(?:verification\\s*code|security\\s*code|otp|one[-\\s]time\\s*(?:pass(?:word|code)|pin)|code)\\s*[:=–-]?\\s*([0-9]{4,8}|[A-Z0-9]{6,8})",
+    "weight": 5,
+    "priority": 90,
+    "color": "red",
+    "enabled": true,
+    "source": "client_rule_builder",
+    "sensitivity": "high",
+    "examples": [
+      "Email verification code: 586473",
+      "verification code: 586473",
+      "Security code: 982145",
+      "OTP: 482913"
+    ]
+  },
+  {
+    "id": "api_key_secret",
+    "label": "API Key",
+    "keywords": [
+      "api key",
+      "secret",
+      "token",
+      "auth token",
+      "client secret"
+    ],
+    "regex": "(?i)(?:api[_-]?key|secret|token|auth[_-]?token|client[_-]?secret)\\s*[:=]?\\s*([A-Za-z0-9_\\-\\.]{24,128})",
+    "weight": 5,
+    "priority": 90,
+    "color": "red",
+    "enabled": true,
+    "source": "client_rule_builder",
+    "sensitivity": "high",
+    "examples": [
+      "api_key: AQ.Ab8RN6IE7IVpkAccLPDMjqLOemANrRc2CsnWgJDQ9HOObhTNPQ",
+      "secret = abcdef1234567890abcdef1234567890",
+      "token: 1234567890abcdef1234567890abcdef"
+    ]
+  },
+  {
     "id": "roll_no",
     "label": "roll no",
     "keywords": [
@@ -27,7 +75,7 @@
       "total",
       "bal"
     ],
-    "regex": "(?:[+\\-–—]\\s*)?\\(?(?:₹|Rs\\.?|INR|F|R)\\s*[\\d,]+(?:\\.\\d{1,2})?\\)?",
+    "regex": "(?i)\\bpaid\\s*[:=]?\\s*\\d+(?:[\\d,]+)?(?:\\.\\d{1,2})?\\b|(?:[+\\-–—]\\s*)?\\(?(?:₹|Rs\\.?|INR|\\$|EUR|€)\\s*[\\d,]+(?:\\.\\d{1,2})?\\)?",
     "weight": 3,
     "priority": 65,
     "color": "orange",
@@ -39,7 +87,7 @@
       "-Rs.12,500.50",
       "–INR 450",
       "—₹1,200",
-      "+F500"
+      "paid: 500"
     ]
   },
   {
@@ -53,7 +101,7 @@
       "ref",
       "pzp"
     ],
-    "regex": "\\b(?:BK|ORD|QM|TXN|REF|PZP)[-\\s]*[A-Z0-9]{6,15}\\b",
+    "regex": "(?i)\\b(?:order|booking|ticket|txn|invoice)\\s*(?:id|no|#|num)?\\s*[:#\\-]?\\s*([A-Z0-9]{2,}[-_][A-Z0-9\\-]{3,}|\\b\\d{6,14}\\b|[A-Z]{2,}\\d{4,})|\\b(?:BK|ORD|QM|TXN|REF|PZP)[-_][A-Z0-9]{4,15}\\b|\\b(?:PZP)[0-9]{6,15}\\b|\\b(?:TXN)[0-9]{6,15}\\b",
     "weight": 3,
     "priority": 70,
     "color": "orange",
@@ -65,7 +113,9 @@
       "ORD-ABC123456",
       "TXN12345678",
       "REF-98765432",
-      "PZP-10293847"
+      "PZP-10293847",
+      "QM-982731",
+      "PZP982118662"
     ]
   },
   {

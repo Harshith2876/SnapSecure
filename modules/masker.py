@@ -94,11 +94,11 @@ def match_findings_to_regions(extracted, findings):
 
 def _style(finding):
     colors = {
-        "OTP": (255, 0, 255), "Password": (255, 0, 255),
+        "OTP": (255, 0, 255), "Password": (255, 0, 255), "API Key": (255, 0, 255),
         "Credit Card": (0, 0, 255), "Aadhaar Number": (0, 0, 255),
         "PAN Number": (0, 0, 255), "Passport Number": (0, 0, 255),
         "GST Number": (0, 0, 255), "Bank Account Number": (0, 0, 255),
-        "Masked Account Number": (0, 0, 255),
+        "Masked Account Number": (0, 0, 255), "CV Signature": (0, 0, 255),
         "Phone Number": (0, 165, 255), "UPI ID": (0, 165, 255),
         "Email": (0, 255, 255), "IFSC Code": (0, 165, 255),
         "Transaction ID": (255, 140, 0), "Transaction Amount": (255, 140, 0),

@@ -6,13 +6,58 @@ import threading
 from functools import lru_cache
 
 
+DENYLIST = {
+    "API", "SDK", "ID", "ORDER", "PAYMENT", "INVOICE", "DETAILS", "DATE",
+    "CARD", "NAME", "ADDRESS", "SHIPPING", "TOTAL", "STATUS", "UIDAI",
+    "VID", "GOVERNMENT", "INDIA", "TEST", "MEMBER", "YOU"
+}
+
 IGNORED_NLP_HEADINGS = {
     "bank account", "account number", "available balance", "bank balance",
     "current balance", "account balance", "aadhaar", "aadhaar number",
     "pan", "pan number", "email", "email id", "credit card",
     "debit card", "card number", "nlp organization", "nlp person name",
     "name", "full name", "father name", "customer", "customer name",
-}
+} | {w.lower() for w in DENYLIST}
+
+
+def _clean_name_boundary(value):
+    """Strip trailing UI pronouns or punctuation (e.g., trim ', You' from 'Harshith Reddy, You')."""
+    if not value:
+        return ""
+    val = value.strip(" ,;:-")
+    # Clean trailing UI pronouns like ", You", " (You)", " - You", " You"
+    val = re.sub(r"(?i)(?:,\s*|\s*-\s*|\s*\(\s*|\s+)\b(you|me|us|self)\b\)?$", "", val).strip(" ,;:-")
+    return val
+
+
+def _is_denylisted(value, finding_type=""):
+    """Prevent UI labels and tech abbreviations from being tagged as PERSON or ORG."""
+    if not value:
+        return True
+    cleaned = re.sub(r"[^A-Za-z0-9]+", " ", value).strip()
+    if not cleaned:
+        return True
+    words = cleaned.upper().split()
+
+    # Exact full match against DENYLIST
+    if cleaned.upper() in DENYLIST:
+        return True
+
+    # If all constituent words are in DENYLIST
+    if all(w in DENYLIST for w in words):
+        return True
+
+    # Single-word entity candidate matching any word in DENYLIST
+    if len(words) == 1 and words[0] in DENYLIST:
+        return True
+
+    # For PERSON or ORG, tech abbreviations or UI labels within the entity
+    if finding_type in {"NLP Person Name", "NLP Organization", "PERSON", "ORG"}:
+        if any(w in {"API", "SDK", "UIDAI", "VID", "ID", "STATUS", "YOU"} for w in words):
+            return True
+
+    return False
 
 
 def _normalize_title_case_for_ner(text):
@@ -37,15 +82,40 @@ def _is_ignored_heading(value):
     )
 
 
-def _append_unique(findings, finding_type, value, source="nlp", confidence=0.72, bbox=None):
+def _looks_like_bank_or_financial_org(value):
+    normalized = " ".join((value or "").lower().split())
+    return any(
+        keyword in normalized
+        for keyword in (
+            "bank",
+            "state bank",
+            "bank of india",
+            "hdfc",
+            "icici",
+            "sbi",
+            "axis",
+            "kotak",
+            "canara",
+            "union bank",
+            "punjab national",
+        )
+    )
+
+
+def _append_unique(findings, finding_type, value, source="nlp", confidence=0.72, bbox=None, start_char=None, end_char=None):
     value = " ".join((value or "").split()).strip(" ,;:-")
-    value = re.split(
-        r"\b(?:and|you\s+can|contact|phone|mobile|email|transaction|upi|pass|password|mail)\b",
-        value,
-        maxsplit=1,
-        flags=re.IGNORECASE,
-    )[0].strip(" ,;:-")
+    if finding_type in {"NLP Person Name", "PERSON", "Person Name"}:
+        value = _clean_name_boundary(value)
+    else:
+        value = re.split(
+            r"\b(?:and|you\s+can|contact|phone|mobile|email|transaction|upi|pass|password|mail)\b",
+            value,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip(" ,;:-")
     if not value:
+        return
+    if _is_denylisted(value, finding_type):
         return
     if finding_type in {"NLP Person Name", "NLP Organization"} and _is_ignored_heading(value):
         return
@@ -71,7 +141,71 @@ def _append_unique(findings, finding_type, value, source="nlp", confidence=0.72,
         }
         if bbox:
             item["bbox"] = bbox
+        if start_char is not None and end_char is not None:
+            item["start_char"] = start_char
+            item["end_char"] = end_char
         findings.append(item)
+
+
+_GLINER_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _load_gliner_model():
+    try:
+        import torch
+        from gliner import GLiNER
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model = GLiNER.from_pretrained("urchade/gliner_small-v2.1")
+        model = model.to(device)
+        return model, f"GLiNER model loaded: urchade/gliner_small-v2.1 on {device}"
+    except Exception as exc:
+        return None, f"GLiNER could not be loaded; falling back to spaCy pipeline. Details: {exc}"
+
+
+def _gliner_entities(text, token_spans=None, threshold=0.45):
+    model, status = _load_gliner_model()
+    if not model:
+        return None, status
+
+    labels = ["person", "organization", "street address", "credentials", "order identifier"]
+    label_to_type = {
+        "person": "NLP Person Name",
+        "organization": "NLP Organization",
+        "street address": "ADDRESS",
+        "credentials": "Password",
+        "order identifier": "Order ID",
+    }
+
+    try:
+        with _GLINER_LOCK:
+            entities = model.predict_entities(text, labels, threshold=threshold)
+        findings = []
+        for ent in entities:
+            raw_text = ent.get("text", "")
+            lbl = ent.get("label", "").lower()
+            finding_type = label_to_type.get(lbl, "NLP Person Name")
+            start_char = ent.get("start")
+            end_char = ent.get("end")
+            score = float(ent.get("score", threshold))
+
+            bbox = None
+            if token_spans and start_char is not None and end_char is not None:
+                bbox = map_match_to_tokens(start_char, end_char, token_spans)
+
+            _append_unique(
+                findings,
+                finding_type,
+                raw_text,
+                source="gliner",
+                confidence=round(score, 3),
+                bbox=bbox,
+                start_char=start_char,
+                end_char=end_char,
+            )
+        return findings, status
+    except Exception as exc:
+        return None, f"GLiNER prediction failed: {exc}"
 
 
 _SPACY_LOCK = threading.Lock()
@@ -95,26 +229,6 @@ def _load_spacy_model():
     return None, "spaCy is installed, but no English NER model was found; using fallback patterns."
 
 
-def _looks_like_bank_or_financial_org(value):
-    normalized = " ".join((value or "").lower().split())
-    return any(
-        keyword in normalized
-        for keyword in (
-            "bank",
-            "state bank",
-            "bank of india",
-            "hdfc",
-            "icici",
-            "sbi",
-            "axis",
-            "kotak",
-            "canara",
-            "union bank",
-            "punjab national",
-        )
-    )
-
-
 def _spacy_entities(text):
     nlp, status = _load_spacy_model()
     findings = []
@@ -130,7 +244,6 @@ def _spacy_entities(text):
         "DATE": "NLP Date",
     }
 
-    # Normalize ALL CAPS to Title Case for high NER surname recall
     normalized_text = _normalize_title_case_for_ner(text)
 
     try:
@@ -162,7 +275,15 @@ def _fallback_entities(text):
 
     # Greeting patterns: "Hi Rahul Kumar", "Dear Priya Sharma", "Hello Amit"
     for match in re.finditer(r"(?i)\b(?:Hi|Dear|Hello)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", text):
-        _append_unique(findings, "NLP Person Name", match.group(1), source="nlp-greeting", confidence=0.85)
+        _append_unique(
+            findings,
+            "NLP Person Name",
+            match.group(1),
+            source="nlp-greeting",
+            confidence=0.85,
+            start_char=match.start(1),
+            end_char=match.end(1),
+        )
 
     label_patterns = (
         (
@@ -195,14 +316,30 @@ def _fallback_entities(text):
 
     for finding_type, pattern in label_patterns:
         for match in re.finditer(pattern, text, flags=re.IGNORECASE):
-            _append_unique(findings, finding_type, match.group(1), source="nlp-fallback", confidence=0.75)
+            _append_unique(
+                findings,
+                finding_type,
+                match.group(1),
+                source="nlp-fallback",
+                confidence=0.75,
+                start_char=match.start(1),
+                end_char=match.end(1),
+            )
 
     for match in re.finditer(
         r"\b([A-Za-z][A-Za-z.'-]{1,20}\s+(?:Reddy|Kumar|Sharma|Rao|Naidu|Singh|Patel|Gupta|Charan|Verma|Mishra|Yadav))\b",
         text,
         flags=re.IGNORECASE,
     ):
-        _append_unique(findings, "NLP Person Name", match.group(1), source="nlp-fallback", confidence=0.78)
+        _append_unique(
+            findings,
+            "NLP Person Name",
+            match.group(1),
+            source="nlp-fallback",
+            confidence=0.78,
+            start_char=match.start(1),
+            end_char=match.end(1),
+        )
 
     return findings
 
@@ -246,7 +383,7 @@ def expand_person_surnames(findings, extracted):
     Check the OCR token immediately to the right of the PERSON box.
     Merge Condition:
       - Same horizontal baseline (Delta Y <= 15px)
-      - Horizontally adjacent (Delta X <= 35px)
+      - Horizontally adjacent (Delta X <= 65px)
       - Consists strictly of alphabetical characters (first letter capitalized or ALL CAPS)
       - Not an ignored heading / sensitive keyword
     Forcefully merge it into the PERSON bounding box.
@@ -323,7 +460,7 @@ def expand_person_surnames(findings, extracted):
                         continue
                     if not (next_text[0].isupper() or next_text.isupper()):
                         continue
-                    if _is_ignored_heading(next_text):
+                    if _is_ignored_heading(next_text) or _is_denylisted(next_text, "NLP Person Name"):
                         continue
                     if any(ch.isdigit() for ch in next_text):
                         continue
@@ -359,18 +496,42 @@ def _expand_name_siblings(findings, extracted):
 
 
 def analyze_nlp(text, extracted=None):
-    spacy_findings, status = _spacy_entities(text)
-    fallback_findings = _fallback_entities(text)
+    token_spans = None
+    if extracted:
+        from modules.detector import build_token_char_spans
+        full_text_indexed, token_spans = build_token_char_spans(extracted)
+        if not text:
+            text = full_text_indexed
 
-    findings = []
-    for finding in spacy_findings + fallback_findings:
+    # 1. Primary: GLiNER zero-shot model
+    gliner_findings, gliner_status = _gliner_entities(text, token_spans=token_spans, threshold=0.45)
+
+    # 2. Fallback: spaCy if GLiNER unavailable / failed
+    if gliner_findings is not None:
+        findings = list(gliner_findings)
+        status = gliner_status
+    else:
+        spacy_findings, spacy_status = _spacy_entities(text)
+        findings = list(spacy_findings)
+        status = f"{gliner_status} -> {spacy_status}"
+
+    # Always supplement with fallback regex rules
+    fallback_findings = _fallback_entities(text)
+    for finding in fallback_findings:
+        bbox = finding.get("bbox")
+        start_char = finding.get("start_char")
+        end_char = finding.get("end_char")
+        if not bbox and token_spans and start_char is not None and end_char is not None:
+            bbox = map_match_to_tokens(start_char, end_char, token_spans)
         _append_unique(
             findings,
             finding["type"],
             finding["value"],
-            source=finding.get("source", "nlp"),
+            source=finding.get("source", "nlp-fallback"),
             confidence=finding.get("confidence", 0.7),
-            bbox=finding.get("bbox"),
+            bbox=bbox,
+            start_char=start_char,
+            end_char=end_char,
         )
 
     if extracted:

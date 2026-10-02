@@ -2,6 +2,21 @@ try:
     import regex as re
 except ImportError:
     import re
+import math
+
+from modules.nlp_analyzer import DENYLIST
+from modules.signature_detector import detect_signatures
+
+
+def shannon_entropy(s):
+    """Calculate Shannon entropy for a string."""
+    if not s:
+        return 0.0
+    freq = {}
+    for c in s:
+        freq[c] = freq.get(c, 0) + 1
+    length = float(len(s))
+    return -sum((cnt / length) * math.log2(cnt / length) for cnt in freq.values())
 
 
 EMAIL_LABEL_WORDS = {"email", "e-mail", "mail", "id", "contact"}
@@ -481,6 +496,18 @@ def _extract_otp_candidates(lines):
 
 def _extract_otp_from_text(text, token_spans=None):
     findings = []
+    # High-confidence rule for VERIFICATION_CODE / OTP
+    otp_rule_pattern = (
+        r"(?i)(?:email\s+)?(?:verification\s*code|security\s*code|otp|"
+        r"one[-\s]time\s*(?:pass(?:word|code)|pin)|code)\s*[:=–-]?\s*([0-9]{4,8}|[A-Z0-9]{6,8})"
+    )
+    for match in re.finditer(otp_rule_pattern, text or "", flags=re.IGNORECASE):
+        value = match.group(1).strip()
+        bbox = None
+        if token_spans:
+            bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans)
+        findings.append((value, bbox))
+
     patterns = (
         r'(?i)\b(?:otp|one[\s-]*time\s+password|verification\s+code|auth(?:entication)?\s+code|security\s+code)\b'
         r'[\s:=\-]{0,8}(?:is[\s:=\-]{0,4})?\s*([0-9]+(?:\s+[0-9]+)*)\b',
@@ -568,8 +595,9 @@ def _append_contextual_matches(findings, finding_type, pattern, text, group_inde
 def _extract_banking_amounts(lines, text):
     """Detect labelled money on the same line or up to three lines below."""
     amount_pattern = re.compile(
-        r"(?<![/\\A-Za-z0-9])(?P<sign>[+\-–—])?\s*(?P<bracket>\()?\s*(?P<prefix>₹|%|rs\.?|inr|F|R)?\s*"
-        r"(?P<number>[\d,]+(?:\.\d{1,2})?)(?P<close_bracket>\))?(?![/\\A-Za-z0-9])",
+        r"(?<![/\\A-Za-z0-9])(?P<sign>[+\-–—])?\s*(?P<bracket>\()?\s*(?P<prefix>₹|%|rs\.?|inr|F|R|\$|EUR|€)\s*"
+        r"(?P<number>[\d,]+(?:\.\d{1,2})?)(?P<close_bracket>\))?(?![/\\A-Za-z0-9])|"
+        r"\bpaid\s*[:=]?\s*(?P<paid_sign>[+\-–—])?\s*(?P<paid_number>[\d,]+(?:\.\d{1,2})?)\b",
         flags=re.IGNORECASE,
     )
     transaction_label = re.compile(
@@ -587,6 +615,10 @@ def _extract_banking_amounts(lines, text):
     def normalized_amount(match):
         prefix = match.group("prefix") or ""
         sign = match.group("sign") or ""
+        number = match.group("number")
+        if not number:
+            number = match.group("paid_number") or ""
+            sign = match.group("paid_sign") or ""
         if prefix in {"%", "F", "R"}:
             prefix = "₹"
         elif prefix.lower().startswith("rs"):
@@ -597,7 +629,7 @@ def _extract_banking_amounts(lines, text):
         has_close = bool(match.group("close_bracket"))
         b_open = "(" if (has_open and has_close) else ""
         b_close = ")" if (has_open and has_close) else ""
-        return f"{b_open}{sign}{prefix}{match.group('number')}{b_close}".strip()
+        return f"{b_open}{sign}{prefix}{number}{b_close}".strip()
 
     for line_index, line in enumerate(source_lines):
         is_balance_line = bool(balance_label.search(line))
@@ -620,11 +652,15 @@ def _extract_banking_amounts(lines, text):
 
 
 ADDRESS_ANCHOR_REGEX = re.compile(
-    r"(?i)\b(?:Address|Shipping\s*Details|Billing\s*Details|Delivery\s*Address|Billing\s*Address|H\.?\s*No\.?|House\s*No\.?|Flat\s*No\.?|Plot\s*No\.?|Plot|Floor|Building|Apt|Apartment|Street|Road|Rd\.?|Cross|Main\s*Road|Nagar|Colony|Sector|Block|Lane|Avenue|Layout|Enclave|Society|Towers?|Marg)\b"
+    r"(?i)\b(?:Address|Shipping\s*Details|Billing\s*Details|Delivery\s*Address|Billing\s*Address|Delivery\s*Details|Ship\s*To|Bill\s*To|C/O|S/O|D/O|H\.?\s*No\.?|House\s*No\.?|Flat\s*No\.?|Plot\s*No\.?|Plot|Floor|Building|Apt|Apartment|Street|Road|Rd\.?|Cross|Main\s*Road|Nagar|Colony|Sector|Block|Lane|Avenue|Layout|Enclave|Society|Towers?|Marg)\b"
 )
 PURE_ANCHOR_LABEL_REGEX = re.compile(
     r"(?i)^\s*(?:Address|Shipping\s*Details|Billing\s*Details|Delivery\s*Address|Billing\s*Address|Delivery\s*Details|Ship\s*To|Bill\s*To)\s*[:=\-]?\s*$"
 )
+ADDRESS_KEYWORDS_REGEX = re.compile(
+    r"(?i)\b(?:ROAD|STREET|NAGAR|COLONY|POST\s*OFFICE|NEAR|OPP|OPPOSITE|SECTOR|DIST|DISTRICT|LUCKNOW|TELANGANA|HYDERABAD|DELHI|MUMBAI|BANGALORE|BENGALURU|CHENNAI|KOLKATA|PUNE|NOIDA|GURGAON|GHAZIABAD|PRADESH|KARNATAKA|MAHARASHTRA|TAMIL\s*NADU|GUJARAT|RAJASTHAN|UTTAR\s*PRADESH|ANDHRA|INDIA|FLAT|HOUSE|PLOT|BUILDING|FLOOR|APARTMENT|LANE|AVENUE|LAYOUT|ENCLAVE|SOCIETY|TOWERS?|MARG|BLOCK)\b"
+)
+PIN_CODE_REGEX = re.compile(r"\b[1-9][0-9]{5}\b")
 
 
 def extract_vertical_address_blocks(extracted, text=None):
@@ -667,7 +703,7 @@ def extract_vertical_address_blocks(extracted, text=None):
 
         used_indices = set()
         negative_prefix = re.compile(
-            r"^(?:Total|Subtotal|Amount|Paid|Tax|Invoice|Date|Phone|Mobile|Contact|Email|OTP|Password|PIN\s*Code\s*:)\b",
+            r"^(?:Total|Subtotal|Amount|Paid|Tax|Invoice|Date|Phone|Mobile|Contact|Email|OTP|Password|PIN\s*Code\s*:|Signature|Authorized\s*Signatory)\b",
             re.IGNORECASE,
         )
 
@@ -684,41 +720,56 @@ def extract_vertical_address_blocks(extracted, text=None):
                 block.append(i)
                 ref_min_x = line["min_x"]
                 ref_max_y = line["max_y"]
+                ref_lh = max(18.0, line["max_y"] - line["min_y"])
             else:
                 ref_min_x = line["min_x"]
                 ref_max_y = line["max_y"]
+                ref_lh = max(18.0, line["max_y"] - line["min_y"])
                 used_indices.add(i)
 
             curr_y = ref_max_y
             ref_x = ref_min_x
             first_child_x = None
 
-            # Search downwards for lines vertically below anchor (Delta Y: 10px to 150px)
-            # sharing strict left-alignment with anchor or line immediately below it (|X_min - ref_x| <= 25px)
+            # Iteratively merge vertically adjacent lines if vertical gap <= 1.8 * line_height
             for next_idx in range(i + 1, len(lines)):
                 if next_idx in used_indices:
                     continue
                 next_line = lines[next_idx]
                 v_gap = next_line["min_y"] - curr_y
+                next_lh = max(18.0, next_line["max_y"] - next_line["min_y"])
+                max_v_gap = 1.8 * max(ref_lh, next_lh)
 
-                if -5 <= v_gap <= 150:
+                if -5 <= v_gap <= max_v_gap:
+                    if negative_prefix.search(next_line["text"]):
+                        break
+
                     left_diff_anchor = abs(next_line["min_x"] - ref_x)
                     left_diff_child = abs(next_line["min_x"] - first_child_x) if first_child_x is not None else 999
                     prev_line = lines[block[-1]] if block else line
                     h_overlap = min(next_line["max_x"], prev_line["max_x"]) - max(next_line["min_x"], prev_line["min_x"])
 
-                    if left_diff_anchor <= 25 or left_diff_child <= 25 or (h_overlap > 0 and abs(next_line["min_x"] - prev_line["min_x"]) <= 35):
-                        if negative_prefix.search(next_line["text"]):
-                            break
+                    has_keyword = bool(ADDRESS_KEYWORDS_REGEX.search(next_line["text"]))
+                    has_pin = bool(PIN_CODE_REGEX.search(next_line["text"]))
+                    is_aligned = (
+                        left_diff_anchor <= 45
+                        or left_diff_child <= 45
+                        or (h_overlap > 0 and abs(next_line["min_x"] - prev_line["min_x"]) <= 50)
+                    )
+
+                    if has_keyword or has_pin or is_aligned:
                         if first_child_x is None:
                             first_child_x = next_line["min_x"]
                         block.append(next_idx)
                         curr_y = next_line["max_y"]
+                        ref_lh = next_lh
                         used_indices.add(next_idx)
-                    else:
-                        if v_gap > 35:
+                        # Halt expansion once the PIN code line is captured
+                        if has_pin:
                             break
-                elif v_gap > 150:
+                    else:
+                        break
+                elif v_gap > max_v_gap:
                     break
 
             if not block:
@@ -758,12 +809,16 @@ def extract_vertical_address_blocks(extracted, text=None):
     return findings
 
 
-def detect_sensitive_data(text, extracted=None):
+def detect_sensitive_data(text, extracted=None, image=None):
     findings = []
     ocr_lines = _group_ocr_lines(extracted)
     detection_lines = ocr_lines or (text or "").splitlines()
     full_text_indexed, token_spans = build_token_char_spans(extracted)
     search_text = text or full_text_indexed
+
+    # Hook visual signature detector if image is provided
+    if image is not None and extracted:
+        findings.extend(detect_signatures(image, extracted))
 
     def _find_matches_with_bbox(pattern_str, target_text, spans=None, flags=0):
         matches = []
@@ -835,7 +890,18 @@ def detect_sensitive_data(text, extracted=None):
     pnr_matches = _find_matches_with_bbox(r'(?i)\bPNR[-\s:]*[A-Z0-9]{6,10}\b', search_text, token_spans, flags=re.IGNORECASE)
     _append_unique(findings, 'PNR', pnr_matches)
 
-    # Order/Booking/Ticket IDs pattern (Strict uppercase prefixes, no (?i))
+    # Order/Booking/Ticket IDs pattern
+    # 1. Structured contextual identifiers: (?i)\b(?:order|booking|ticket|txn|invoice)\s*(?:id|no|#|num)?\s*[:#\-]?\s*([A-Z0-9]{2,}[-_][A-Z0-9\-]{3,}|\b\d{6,14}\b|[A-Z]{2,}\d{4,})
+    structured_order_re = re.compile(
+        r"(?i)\b(?:order|booking|ticket|txn|invoice)\s*(?:id|no|#|num)?\s*[:#\-]?\s*"
+        r"([A-Z0-9]{2,}[-_][A-Z0-9\-]{3,}|\b\d{6,14}\b|[A-Z]{2,}\d{4,})"
+    )
+    for match in structured_order_re.finditer(search_text):
+        val = match.group(1).strip()
+        bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans) if token_spans else None
+        _append_unique(findings, 'Order ID', [(val, bbox)], confidence=0.92, source="regex")
+
+    # 2. Strict uppercase prefixes for free-standing structured IDs (BK, ORD, QM, TXN, REF, PZP)
     order_matches = _find_matches_with_bbox(r'\b(?:BK|ORD|QM|TXN|REF|PZP)[-\s]*[A-Z0-9]{6,15}\b', search_text, token_spans)
     _append_unique(findings, 'Order ID', order_matches)
 
@@ -856,10 +922,47 @@ def detect_sensitive_data(text, extracted=None):
     _append_unique(findings, 'Transaction ID', _extract_transaction_from_text(search_text, token_spans))
     _append_unique(findings, 'Transaction ID', _extract_transaction_from_layout(extracted))
 
-    # OTP / verification-code detection based on nearby labels and next-line context.
+    # OTP / verification-code detection based on high-confidence regex, nearby labels and next-line context.
+    otp_rule_pattern = (
+        r"(?i)(?:email\s+)?(?:verification\s*code|security\s*code|otp|"
+        r"one[-\s]time\s*(?:pass(?:word|code)|pin)|code)\s*[:=–-]?\s*([0-9]{4,8}|[A-Z0-9]{6,8})"
+    )
+    for match in re.finditer(otp_rule_pattern, search_text, flags=re.IGNORECASE):
+        val = match.group(1).strip()
+        bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans) if token_spans else None
+        _append_unique(findings, 'OTP', [(val, bbox)], confidence=0.95, source="regex")
+
     _append_unique(findings, 'OTP', _extract_otp_from_text(search_text, token_spans))
     _append_unique(findings, 'OTP', _extract_otp_candidates(ocr_lines))
     _append_unique(findings, 'OTP', _extract_otp_from_layout(extracted))
+
+    # API Key & High-Entropy Secrets
+    # 1. Contextual API Key
+    api_key_pattern = r"(?i)(?:api[_-]?key|secret|token|auth[_-]?token|client[_-]?secret)\s*[:=]?\s*([A-Za-z0-9_\-\.]{24,128})"
+    for match in re.finditer(api_key_pattern, search_text, flags=re.IGNORECASE):
+        val = match.group(1).strip()
+        bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans) if token_spans else None
+        _append_unique(findings, 'API Key', [(val, bbox)], confidence=0.95, source="regex")
+
+    # 2. Free-standing token scanner: tokens matching ^[A-Za-z0-9_\-\.]{32,100}$ with Shannon entropy H >= 4.2
+    for match in re.finditer(r"\b[A-Za-z0-9_\-\.]{32,100}\b", search_text):
+        token_candidate = match.group(0).strip(".-")
+        if len(token_candidate) >= 32 and shannon_entropy(token_candidate) >= 4.2:
+            bbox = map_match_to_tokens(match.start(), match.end(), token_spans) if token_spans else None
+            _append_unique(findings, 'API Key', [(token_candidate, bbox)], confidence=0.90, source="entropy_scanner")
+
+    # 3. Layout-based API Key scanner: anchor line with API Key / Secret and key token on next line
+    if extracted:
+        api_label_re = re.compile(r"(?i)\b(?:api[_-]?key|client[_-]?secret|auth[_-]?token)\b")
+        for line_idx, line in enumerate(ocr_lines):
+            if api_label_re.search(line):
+                if line_idx + 1 < len(ocr_lines):
+                    next_l = ocr_lines[line_idx + 1]
+                    for raw_t in re.findall(r"[A-Za-z0-9_\-\.]{24,128}", next_l):
+                        if shannon_entropy(raw_t) >= 3.8 or len(raw_t) >= 32:
+                            t_pos = search_text.find(raw_t)
+                            bbox = map_match_to_tokens(t_pos, t_pos + len(raw_t), token_spans) if (token_spans and t_pos >= 0) else None
+                            _append_unique(findings, 'API Key', [(raw_t, bbox)], confidence=0.92, source="layout")
 
     # Password-like fields based on nearby labels
     _append_contextual_matches(
@@ -874,9 +977,9 @@ def detect_sensitive_data(text, extracted=None):
     _append_unique(findings, 'Transaction Amount', transaction_amounts)
     _append_unique(findings, 'Available Balance', balance_amounts)
 
-    # Robust transaction amount regex (supports en-dashes, rejects bare punctuation)
+    # Robust transaction amount regex (requires currency symbols/prefixes)
     amt_matches = _find_matches_with_bbox(
-        r'(?:[+\-–—]\s*)?\(?(?:₹|Rs\.?|INR|F|R)\s*[\d,]+(?:\.\d{1,2})?\)?',
+        r'(?:[+\-–—]\s*)?\(?(?:₹|Rs\.?|INR|\$|EUR|€|F|R)\s*[\d,]+(?:\.\d{1,2})?\)?',
         search_text,
         token_spans,
     )
@@ -893,19 +996,25 @@ def detect_sensitive_data(text, extracted=None):
 
     # Regex Name Anchors (Greetings & Forms)
     for match in re.finditer(r"(?i)\b(?:Hi|Dear|Hello)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", search_text):
-        _append_unique(findings, "NLP Person Name", [match.group(1)])
+        name_cand = match.group(1).strip()
+        if name_cand.upper() not in DENYLIST:
+            _append_unique(findings, "NLP Person Name", [name_cand])
 
     # Expanded Name Anchors: (Name|Full Name|Father Name|A/c Holder Name|Customer|Student Name)[\s:]*([A-Z][a-zA-Z ]+)
     for match in re.finditer(
-        r"(?i)\b(?:Name|Full\s*Name|Father\s*Name|A/c\s*Holder\s*Name|Customer|Student\s*Name)[\s:]*([A-Z][a-zA-Z ]+)",
+        r"(?i)\b(?:Name|Full\s*Name|Father\s*Name|A/c\s*Holder\s*Name|Customer|Student\s*Name)[\s:]+([A-Z][a-zA-Z ,.'-]+)",
         search_text,
     ):
         raw_name = match.group(1).strip(" ,;:-")
+        # Strip trailing UI pronouns or punctuation (e.g., trim ", You" from "Harshith Reddy, You")
+        raw_name = re.sub(r"(?i)(?:,\s*|\s*-\s*|\s*\(\s*|\s+)\b(you|me|us|self)\b\)?$", "", raw_name).strip(" ,;:-")
         if not re.search(r"\d", raw_name) and len(raw_name.split()) <= 4:
             clean_name = " ".join(raw_name.split())
-            if clean_name.lower() not in {"null", "undefined", "true", "false", "name", "full name", "customer", "student name"}:
-                bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans) if token_spans else None
-                _append_unique(findings, "NLP Person Name", [(clean_name, bbox)])
-
+            name_words = clean_name.upper().split()
+            # Discard any candidate matching words in DENYLIST
+            if clean_name.upper() not in DENYLIST and not (len(name_words) == 1 and name_words[0] in DENYLIST) and not any(w in {"API", "SDK", "UIDAI", "VID", "ID"} for w in name_words):
+                if clean_name.lower() not in {"null", "undefined", "true", "false", "name", "full name", "customer", "student name"}:
+                    bbox = map_match_to_tokens(match.start(1), match.end(1), token_spans) if token_spans else None
+                    _append_unique(findings, "NLP Person Name", [(clean_name, bbox)])
     return findings
 

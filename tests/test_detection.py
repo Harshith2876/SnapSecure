@@ -337,6 +337,139 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(addr[0]["bbox"][0][1], 10)
         self.assertEqual(addr[0]["bbox"][2][1], 80)
 
+    def test_otp_code_extracted_from_email_verification_feed(self):
+        # OTP code 586473 extracted from "Email verification code: 586473"
+        extracted = [
+            word("Email", 10, 10, 0, 0, width=40),
+            word("verification", 55, 10, 0, 1, width=80),
+            word("code:", 140, 10, 0, 2, width=40),
+            word("586473", 185, 10, 0, 3, width=50),
+        ]
+        text = "Email verification code: 586473"
+        findings = resolve_findings(detect_sensitive_data(text, extracted=extracted))
+        otp_findings = [f for f in findings if f["type"] == "OTP"]
+        self.assertGreaterEqual(len(otp_findings), 1)
+        self.assertEqual("586473", otp_findings[0]["value"])
+        # Bounding box must be generated strictly for the numeric code, never the contextual label
+        bbox = otp_findings[0]["bbox"]
+        self.assertEqual(bbox[0][0], 185)  # min_x of token 586473
+        self.assertEqual(bbox[1][0], 235)  # max_x of token 586473
+
+    def test_gliner_name_extraction_preserves_surname_and_cleans_pronoun(self):
+        # Name extraction captures "Podduturi Harshith Reddy" without dropping surname and without keeping ", You"
+        from modules.nlp_analyzer import analyze_nlp
+        res = analyze_nlp("Podduturi Harshith Reddy, You")
+        names = [f["value"] for f in res["findings"] if f["type"] == "NLP Person Name"]
+        self.assertIn("Podduturi Harshith Reddy", names)
+        for n in names:
+            self.assertNotIn("You", n)
+
+        # Also via detection anchor
+        detected = detect_sensitive_data("Name: Podduturi Harshith Reddy, You")
+        d_names = [f["value"] for f in detected if f["type"] == "NLP Person Name"]
+        self.assertIn("Podduturi Harshith Reddy", d_names)
+        for n in d_names:
+            self.assertNotIn("You", n)
+
+    def test_high_entropy_api_key_and_word_api_rejected(self):
+        # Base64/alphanumeric secret detected; word "API" rejected from person NER
+        from modules.nlp_analyzer import analyze_nlp
+        key_val = "AQ.Ab8RN6IE7IVpkAccLPDMjqLOemANrRc2CsnWgJDQ9HOObhTNPQ"
+        text = f"Name: API\nAPI Key: {key_val}"
+        raw_findings = detect_sensitive_data(text)
+        nlp_findings = analyze_nlp(text)["findings"]
+        all_findings = resolve_findings(raw_findings + nlp_findings)
+
+        api_keys = [f["value"] for f in all_findings if f["type"] == "API Key"]
+        self.assertIn(key_val, api_keys)
+
+        person_names = [f["value"] for f in all_findings if f["type"] == "NLP Person Name"]
+        self.assertNotIn("API", person_names)
+
+        # Free-standing token scanner with high Shannon entropy (H >= 4.2)
+        standalone_text = f"The secret token is {key_val} stored securely"
+        standalone_findings = detect_sensitive_data(standalone_text)
+        standalone_keys = [f["value"] for f in standalone_findings if f["type"] == "API Key"]
+        self.assertIn(key_val, standalone_keys)
+
+    def test_four_line_aadhaar_address_merging_with_terminal_pin(self):
+        # 4-line Aadhaar address correctly merged with terminal PIN 226001 and labeled ADDRESS
+        extracted = [
+            word("Address:", 10, 10, 0, 0, width=60),
+            word("123,", 10, 35, 1, 0, width=30), word("SHIVAJI", 45, 35, 1, 1, width=50), word("NAGAR", 100, 35, 1, 2, width=45),
+            word("NEAR", 10, 60, 2, 0, width=40), word("POST", 55, 60, 2, 1, width=35), word("OFFICE", 95, 60, 2, 2, width=50),
+            word("LUCKNOW,", 10, 85, 3, 0, width=65), word("UTTAR", 80, 85, 3, 1, width=45), word("PRADESH", 130, 85, 3, 2, width=60),
+            word("-", 195, 85, 3, 3, width=10), word("226001", 210, 85, 3, 4, width=50),
+        ]
+        raw_findings = detect_sensitive_data("", extracted=extracted)
+        findings = resolve_findings(raw_findings, extracted=extracted)
+
+        addr_findings = [f for f in findings if f["type"] == "ADDRESS"]
+        self.assertGreaterEqual(len(addr_findings), 1)
+        addr = addr_findings[0]
+        self.assertIn("123, SHIVAJI NAGAR", addr["value"])
+        self.assertIn("NEAR POST OFFICE", addr["value"])
+        self.assertIn("226001", addr["value"])
+
+        # Word boundaries & spatial merge must prevent 123 or 226001 from being labeled as Transaction Amount
+        amounts = [f for f in findings if f["type"] == "Transaction Amount"]
+        self.assertEqual(0, len(amounts))
+
+        # Macro bounding box must encompass payload lines (y=35 to y=105) and exclude Address: header (y=10..30)
+        bbox = addr["bbox"]
+        self.assertEqual(bbox[0][1], 35)   # min_y
+        self.assertEqual(bbox[2][1], 105)  # max_y
+
+    def test_headers_not_redacted_and_order_id_rules(self):
+        # "Order Details", "Order Date:", and "Shipping Details" headers not redacted
+        from modules.custom_rules import detect_custom_rules
+        text = "Order Details\nOrder Date: 2026-10-02\nShipping Details\nOrder ID: QM-982731\nPZP982118662\norder and payment\norder invoice"
+        findings = detect_sensitive_data(text) + detect_custom_rules(text)
+        resolved = resolve_findings(findings)
+
+        order_vals = {f["value"] for f in resolved if f["type"] in {"Order ID", "Custom: Order/Booking/Ticket ID"}}
+        self.assertIn("QM-982731", order_vals)
+        self.assertIn("PZP982118662", order_vals)
+
+        all_vals = {f["value"] for f in resolved}
+        self.assertNotIn("Order Details", all_vals)
+        self.assertNotIn("Order Date:", all_vals)
+        self.assertNotIn("order and payment", all_vals)
+        self.assertNotIn("Shipping Details", all_vals)
+        self.assertNotIn("order invoice", all_vals)
+
+    def test_visual_signature_detector_cursive_strokes(self):
+        # Signature stroke detector triggers on simulated cursive strokes
+        import cv2
+        import numpy as np
+        from modules.signature_detector import detect_signatures
+
+        img = np.full((200, 300, 3), 255, dtype=np.uint8)
+        # Guide line
+        cv2.line(img, (25, 142), (240, 142), (0, 0, 0), 1)
+        # Cursive strokes
+        pts = np.array([[40, 120], [60, 95], [80, 130], [100, 100], [120, 125], [150, 90], [180, 115]], np.int32)
+        cv2.polylines(img, [pts], isClosed=False, color=(0, 0, 0), thickness=2)
+        cv2.ellipse(img, (90, 110), (15, 8), 30, 0, 360, (0, 0, 0), 2)
+        cv2.ellipse(img, (140, 105), (12, 6), -20, 0, 360, (0, 0, 0), 2)
+
+        extracted = [{
+            "text": "Authorized Signatory",
+            "bbox": [[50, 150], [180, 150], [180, 170], [50, 170]],
+        }]
+
+        sig_findings = detect_signatures(img, extracted)
+        self.assertEqual(1, len(sig_findings))
+        sig = sig_findings[0]
+        self.assertEqual("BIOMETRIC_OR_ID", sig["category"])
+        self.assertEqual("SIGNATURE", sig["label"])
+        self.assertEqual(0.88, sig["confidence"])
+        self.assertEqual([25, 80, 250, 65], sig["box"])
+
+        # Also via detect_sensitive_data with image parameter
+        det_findings = detect_sensitive_data("", extracted=extracted, image=img)
+        self.assertTrue(any(f.get("label") == "SIGNATURE" or f.get("type") == "CV Signature" for f in det_findings))
+
 
 if __name__ == "__main__":
     unittest.main()
