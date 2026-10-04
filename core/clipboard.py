@@ -650,47 +650,86 @@ def get_idle_duration_seconds() -> float:
 
 
 def simulate_ctrl_v() -> bool:
-    """Simulate Ctrl+V keystroke into the active foreground window using Win32 SendInput."""
-    if not IS_WINDOWS or user32 is None:
+    """Simulate Ctrl+V keystroke into the active foreground window.
+
+    Ensures Alt modifier is released before triggering Ctrl+V so the target
+    window receives a clean WM_KEYDOWN paste rather than WM_SYSKEYDOWN, sets
+    hardware scan codes for terminal and IDE compatibility, and dispatches via
+    SendInput with a paced keybd_event fallback.
+    """
+    if not IS_WINDOWS:
         return False
 
-    try:
-        inputs = (INPUT * 4)()
+    # 1. Release Alt modifier if pressed (vital for Ctrl+Alt+V hotkey context)
+    if win32api and win32con:
+        try:
+            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+        except Exception:
+            pass
+        time.sleep(0.02)
 
-        # 1. Ctrl down
-        inputs[0].type = INPUT_KEYBOARD
-        inputs[0].ki.wVk = VK_CONTROL
+    vk_ctrl = win32con.VK_CONTROL if win32con else 0x11
+    vk_v = ord("V")
+    scan_ctrl = user32.MapVirtualKeyW(vk_ctrl, 0) if user32 else 0
+    scan_v = user32.MapVirtualKeyW(vk_v, 0) if user32 else 0
+    scan_alt = user32.MapVirtualKeyW(win32con.VK_MENU, 0) if (user32 and win32con) else 0
 
-        # 2. V down
-        inputs[1].type = INPUT_KEYBOARD
-        inputs[1].ki.wVk = ord("V")
+    # 2. Try SendInput with scan codes and explicit Alt keyup
+    if user32 is not None:
+        try:
+            inputs = (INPUT * 5)()
 
-        # 3. V up
-        inputs[2].type = INPUT_KEYBOARD
-        inputs[2].ki.wVk = ord("V")
-        inputs[2].ki.dwFlags = KEYEVENTF_KEYUP
+            # Explicit Alt key up to guarantee WM_KEYDOWN rather than WM_SYSKEYDOWN
+            inputs[0].type = INPUT_KEYBOARD
+            inputs[0].ki.wVk = win32con.VK_MENU if win32con else 0x12
+            inputs[0].ki.wScan = scan_alt
+            inputs[0].ki.dwFlags = KEYEVENTF_KEYUP
 
-        # 4. Ctrl up
-        inputs[3].type = INPUT_KEYBOARD
-        inputs[3].ki.wVk = VK_CONTROL
-        inputs[3].ki.dwFlags = KEYEVENTF_KEYUP
+            # Ctrl down
+            inputs[1].type = INPUT_KEYBOARD
+            inputs[1].ki.wVk = vk_ctrl
+            inputs[1].ki.wScan = scan_ctrl
+            inputs[1].ki.dwFlags = 0
 
-        sent = user32.SendInput(4, ctypes.byref(inputs), ctypes.sizeof(INPUT))
-        if sent == 4:
+            # V down
+            inputs[2].type = INPUT_KEYBOARD
+            inputs[2].ki.wVk = vk_v
+            inputs[2].ki.wScan = scan_v
+            inputs[2].ki.dwFlags = 0
+
+            # V up
+            inputs[3].type = INPUT_KEYBOARD
+            inputs[3].ki.wVk = vk_v
+            inputs[3].ki.wScan = scan_v
+            inputs[3].ki.dwFlags = KEYEVENTF_KEYUP
+
+            # Ctrl up
+            inputs[4].type = INPUT_KEYBOARD
+            inputs[4].ki.wVk = vk_ctrl
+            inputs[4].ki.wScan = scan_ctrl
+            inputs[4].ki.dwFlags = KEYEVENTF_KEYUP
+
+            sent = user32.SendInput(5, ctypes.byref(inputs), ctypes.sizeof(INPUT))
+            if sent == 5:
+                return True
+        except Exception as exc:
+            logger.debug("SendInput failed, attempting fallback keybd_event: %s", exc)
+
+    # 3. Fallback to keybd_event with scan codes and micro-pauses
+    if win32api and win32con:
+        try:
+            win32api.keybd_event(win32con.VK_MENU, scan_alt, win32con.KEYEVENTF_KEYUP, 0)
+            time.sleep(0.015)
+            win32api.keybd_event(vk_ctrl, scan_ctrl, 0, 0)
+            time.sleep(0.02)
+            win32api.keybd_event(vk_v, scan_v, 0, 0)
+            time.sleep(0.02)
+            win32api.keybd_event(vk_v, scan_v, win32con.KEYEVENTF_KEYUP, 0)
+            time.sleep(0.02)
+            win32api.keybd_event(vk_ctrl, scan_ctrl, win32con.KEYEVENTF_KEYUP, 0)
             return True
-    except Exception as exc:
-        logger.debug("SendInput failed, attempting fallback keybd_event: %s", exc)
-
-    # Fallback to keybd_event if SendInput fails
-    try:
-        if win32api and win32con:
-            win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
-            win32api.keybd_event(ord("V"), 0, 0, 0)
-            win32api.keybd_event(ord("V"), 0, win32con.KEYEVENTF_KEYUP, 0)
-            win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
-            return True
-    except Exception:
-        pass
+        except Exception as exc:
+            logger.debug("keybd_event fallback failed: %s", exc)
 
     return False
 
@@ -745,9 +784,12 @@ class ClipboardGuard:
         self._hwnd: Optional[int] = None
         self._window_thread: Optional[threading.Thread] = None
         self._poller_thread: Optional[threading.Thread] = None
+        self._hotkey_thread: Optional[threading.Thread] = None
+        self._hotkey_thread_id: Optional[int] = None
         self._idle_thread: Optional[threading.Thread] = None
         self._last_sequence: int = get_clipboard_sequence_number()
         self._last_pasted_secret: Optional[str] = None
+        self._pasting_active: bool = False
 
     # -----------------------------------------------------------------------
     # Logging / Default Callbacks
@@ -892,12 +934,24 @@ class ClipboardGuard:
     def secure_paste_trigger(self, consume: bool = True) -> bool:
         """Execute the Ctrl+Alt+V secure paste workflow:
 
-        1. Retrieve most recent unexpired secret from RAM ring buffer.
-        2. Temporarily write secret to OS clipboard (suppressing listener loop).
-        3. Dispatch simulated Ctrl+V keystroke to foreground window.
-        4. Sleep 150ms.
-        5. Overwrite clipboard with empty string (suppressing listener loop).
+        1. Wait up to 300ms for user to release physical hotkey modifier keys (Alt, V).
+        2. Retrieve most recent unexpired secret from RAM ring buffer.
+        3. Temporarily write secret to OS clipboard (suppressing listener loop).
+        4. Brief pause (40ms) for OS clipboard buffer to settle.
+        5. Dispatch simulated clean Ctrl+V keystroke into active foreground window.
+        6. Wait 250ms for target application to consume paste keystroke.
+        7. Overwrite clipboard with empty string (suppressing listener loop).
         """
+        # Wait up to 300ms for user to release physical Alt / V keys
+        if IS_WINDOWS and user32 is not None and win32con:
+            t0 = time.time()
+            while time.time() - t0 < 0.30:
+                alt_down = (user32.GetAsyncKeyState(win32con.VK_MENU) & 0x8000) != 0
+                v_down = (user32.GetAsyncKeyState(ord("V")) & 0x8000) != 0
+                if not (alt_down or v_down):
+                    break
+                time.sleep(0.01)
+
         secret_to_paste: Optional[str] = None
         now = time.time()
 
@@ -915,6 +969,10 @@ class ClipboardGuard:
 
         if not secret_to_paste:
             logger.debug("No active unexpired secret available for secure paste.")
+            self.on_toast_callback(
+                "No guarded secret in memory to paste (expired or empty).",
+                "warning",
+            )
             return False
 
         self._last_pasted_secret = secret_to_paste
@@ -923,16 +981,23 @@ class ClipboardGuard:
         self._suppress_text_write(secret_to_paste)
         set_clipboard_text(secret_to_paste)
 
-        # Step 2: Dispatch simulated Ctrl+V to foreground window
+        # Brief settle pause so target app/OS sees clipboard closed and available
+        time.sleep(0.040)
+
+        # Step 2: Dispatch simulated clean Ctrl+V to foreground window
         simulate_ctrl_v()
 
-        # Step 3: Sleep 150ms to allow target application to consume keystroke
-        time.sleep(0.150)
+        # Step 3: Sleep to allow target application to consume keystroke and read clipboard
+        time.sleep(0.250)
 
         # Step 4: Overwrite clipboard with empty string
         self._suppress_text_write("")
         set_clipboard_text("")
 
+        self.on_toast_callback(
+            "Secret securely pasted into active window and purged from clipboard.",
+            "info",
+        )
         return True
 
     # -----------------------------------------------------------------------
@@ -1035,9 +1100,20 @@ class ClipboardGuard:
             return 0
         elif msg == WM_HOTKEY:
             if wparam == HOTKEY_ID_PASTE:
-                # Trigger secure paste in a separate daemon thread to not block window pump
+                with self._lock:
+                    if self._pasting_active:
+                        return 0
+                    self._pasting_active = True
+
+                def _paste_worker():
+                    try:
+                        self.secure_paste_trigger()
+                    finally:
+                        with self._lock:
+                            self._pasting_active = False
+
                 threading.Thread(
-                    target=self.secure_paste_trigger,
+                    target=_paste_worker,
                     daemon=True,
                     name="SnapSecureSecurePasteWorker",
                 ).start()
@@ -1096,17 +1172,70 @@ class ClipboardGuard:
                 logger.warning("AddClipboardFormatListener failed: %s", e)
 
             try:
-                # Register Ctrl+Alt+V global hotkey
-                user32.RegisterHotKey(
+                # Register Ctrl+Alt+V global hotkey with MOD_NOREPEAT to prevent auto-repeat spam
+                mod_flags = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
+                ret = user32.RegisterHotKey(
                     self._hwnd,
                     HOTKEY_ID_PASTE,
-                    MOD_CONTROL | MOD_ALT,
+                    mod_flags,
                     VK_V,
                 )
+                if not ret:
+                    # Fallback without MOD_NOREPEAT for older platforms
+                    ret = user32.RegisterHotKey(
+                        self._hwnd,
+                        HOTKEY_ID_PASTE,
+                        MOD_CONTROL | MOD_ALT,
+                        VK_V,
+                    )
+                if not ret:
+                    logger.warning("RegisterHotKey (Ctrl+Alt+V) failed (err: %s)", ctypes.GetLastError())
+                else:
+                    logger.info("RegisterHotKey (Ctrl+Alt+V) active on window listener.")
             except Exception as e:
                 logger.warning("RegisterHotKey (Ctrl+Alt+V) failed: %s", e)
 
         win32gui.PumpMessages()
+
+    def _run_sequence_hotkey_listener(self) -> None:
+        """Listen for Ctrl+Alt+V on thread message queue when in sequence polling mode."""
+        if not IS_WINDOWS or user32 is None or kernel32 is None:
+            return
+
+        self._hotkey_thread_id = kernel32.GetCurrentThreadId()
+        mod_flags = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
+        ret = user32.RegisterHotKey(None, HOTKEY_ID_PASTE, mod_flags, VK_V)
+        if not ret:
+            ret = user32.RegisterHotKey(None, HOTKEY_ID_PASTE, MOD_CONTROL | MOD_ALT, VK_V)
+        if not ret:
+            logger.debug("Sequence mode RegisterHotKey failed: %s", ctypes.GetLastError())
+            return
+
+        msg = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        try:
+            while self._running and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID_PASTE:
+                    with self._lock:
+                        if self._pasting_active:
+                            continue
+                        self._pasting_active = True
+
+                    def _seq_paste_worker():
+                        try:
+                            self.secure_paste_trigger()
+                        finally:
+                            with self._lock:
+                                self._pasting_active = False
+
+                    threading.Thread(
+                        target=_seq_paste_worker,
+                        daemon=True,
+                        name="SnapSecureSecurePasteWorker",
+                    ).start()
+        finally:
+            with contextlib.suppress(Exception):
+                user32.UnregisterHotKey(None, HOTKEY_ID_PASTE)
 
     def _run_sequence_poller(self) -> None:
         """Fallback lightweight poller checking GetClipboardSequenceNumber every 150ms.
@@ -1149,6 +1278,13 @@ class ClipboardGuard:
                 name="SnapSecureClipboardSequencePoller",
             )
             self._poller_thread.start()
+            if IS_WINDOWS and user32 is not None:
+                self._hotkey_thread = threading.Thread(
+                    target=self._run_sequence_hotkey_listener,
+                    daemon=True,
+                    name="SnapSecureHotkeyListener",
+                )
+                self._hotkey_thread.start()
 
         # Start idle honeypot engine
         self._idle_thread = threading.Thread(
@@ -1167,6 +1303,19 @@ class ClipboardGuard:
             self._running = False
             self._cancel_purge_timer()
 
+        if self._hotkey_thread_id and user32:
+            try:
+                user32.PostThreadMessageW(self._hotkey_thread_id, 0x0012, 0, 0)
+                user32.UnregisterHotKey(None, HOTKEY_ID_PASTE)
+            except Exception:
+                pass
+
+        if self._hwnd and user32:
+            try:
+                user32.UnregisterHotKey(self._hwnd, HOTKEY_ID_PASTE)
+            except Exception:
+                pass
+
         if self._hwnd and win32gui:
             try:
                 win32gui.PostMessage(self._hwnd, WM_DESTROY, 0, 0)
@@ -1178,6 +1327,9 @@ class ClipboardGuard:
 
         if self._poller_thread and self._poller_thread.is_alive():
             self._poller_thread.join(timeout=0.5)
+
+        if self._hotkey_thread and self._hotkey_thread.is_alive():
+            self._hotkey_thread.join(timeout=0.5)
 
         if self._idle_thread and self._idle_thread.is_alive():
             self._idle_thread.join(timeout=0.5)
