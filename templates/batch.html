@@ -170,17 +170,35 @@
                 render();
             }
 
+            // Size the screenshot so all of it fits in this window: tell the
+            // review page how much height is left below its preview's top edge.
+            function fitPreview() {
+                const doc = frame.contentDocument;
+                if (!doc || !doc.body) return;
+                const shell = doc.querySelector('.preview-shell');
+                const top = shell
+                    ? frame.getBoundingClientRect().top + window.scrollY + shell.getBoundingClientRect().top
+                    : 0;
+                // Space below the preview when the page is scrolled to the top;
+                // if the header eats too much, fall back to most of the window.
+                const left = window.innerHeight - top - 16;
+                const space = Math.max(320, Math.min(window.innerHeight - 32, Math.max(left, window.innerHeight * 0.6)));
+                doc.documentElement.style.setProperty('--host-preview-max', `${Math.round(space)}px`);
+            }
+
             // Fit the frame to the review page so the whole page scrolls as one.
             let observer = null;
             frame.addEventListener('load', () => {
                 const doc = frame.contentDocument;
                 if (!doc || !doc.body) return;
+                fitPreview();
                 const fit = () => { frame.style.height = `${doc.documentElement.scrollHeight}px`; };
                 fit();
                 if (observer) observer.disconnect();
                 observer = new ResizeObserver(fit);
                 observer.observe(doc.body);
             });
+            window.addEventListener('resize', fitPreview);
 
             $('prevButton').addEventListener('click', () => go(-1));
             $('nextButton').addEventListener('click', () => go(1));

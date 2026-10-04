@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SnapSecure - Live Privacy Mode</title>
+    <style>
+        :root {
+            --panel: rgba(11, 15, 23, 0.9);
+            --border: rgba(117, 138, 175, 0.18);
+            --text: #eef4ff;
+            --muted: #92a2c1;
+            --accent: #69f0c7;
+            --red: #ff5e87;
+            --amber: #ffcf68;
+            --shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; min-height: 100vh; color: var(--text);
+            font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+            background:
+                radial-gradient(circle at top left, rgba(116, 180, 255, 0.16), transparent 24%),
+                radial-gradient(circle at top right, rgba(105, 240, 199, 0.11), transparent 22%),
+                linear-gradient(180deg, #04060a 0%, #05070c 44%, #03050a 100%);
+        }
+        .page { width: min(1100px, calc(100% - 28px)); margin: 0 auto; padding: 24px 0 48px; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+        .brand { display: flex; align-items: center; gap: 14px; }
+        .brand-mark { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 16px rgba(105, 240, 199, 0.9); }
+        .brand h1 { margin: 0; font-size: clamp(1.5rem, 2.4vw, 2rem); letter-spacing: -0.03em; }
+        .back-link { color: var(--muted); text-decoration: none; font-weight: 600; }
+        .back-link:hover { color: var(--text); }
+
+        .grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 20px; align-items: start; }
+        .panel { border: 1px solid var(--border); border-radius: 22px; background: var(--panel); box-shadow: var(--shadow); padding: 22px; }
+        h2 { margin: 0 0 14px; font-size: 1.15rem; letter-spacing: -0.02em; }
+        p.lead { color: var(--muted); line-height: 1.6; margin: 0 0 18px; }
+
+        fieldset { border: 1px solid var(--border); border-radius: 14px; margin: 0 0 16px; padding: 14px 16px; }
+        legend { color: var(--muted); font-size: .8rem; letter-spacing: .1em; text-transform: uppercase; padding: 0 6px; }
+        label.check { display: flex; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer; }
+        select { width: 100%; padding: 10px 12px; border-radius: 12px; color: var(--text); background: #111722; border: 1px solid var(--border); font: inherit; }
+
+        button { cursor: pointer; border: 0; border-radius: 14px; padding: 13px 18px; font: inherit; font-weight: 700; }
+        .btn-start { color: #05120f; background: linear-gradient(135deg, var(--accent), #aef7e3); width: 100%; }
+        .btn-stop { color: var(--text); background: rgba(255, 94, 135, 0.14); border: 1px solid rgba(255, 94, 135, 0.4); width: 100%; }
+        button:disabled { opacity: .4; cursor: default; }
+
+        .status-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); margin-right: 8px; }
+        .status-dot.on { background: var(--accent); box-shadow: 0 0 12px rgba(105, 240, 199, 0.8); }
+        .status-dot.off { background: var(--red); }
+        .stat-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); color: var(--muted); }
+        .stat-row strong { color: var(--text); }
+        .notice { border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; font-size: .9rem; line-height: 1.5; }
+        .notice.warn { background: rgba(255, 207, 104, 0.08); border: 1px solid rgba(255, 207, 104, 0.3); color: var(--amber); }
+        .notice.err { background: rgba(255, 94, 135, 0.08); border: 1px solid rgba(255, 94, 135, 0.3); color: var(--red); }
+        .notice ul { margin: 8px 0 0; padding-left: 18px; }
+        code { background: rgba(255,255,255,.06); padding: 1px 6px; border-radius: 6px; }
+        @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+        .btn-blackout { width: 100%; margin-top: 10px; color: var(--text); background: #0b0d12; border: 1px solid rgba(255, 255, 255, 0.25); }
+        .btn-blackout.on { color: #05120f; background: linear-gradient(135deg, var(--accent), #aef7e3); border-color: transparent; }
+        .blackout-note { display: block; margin-top: 6px; color: var(--muted); font-size: 0.85rem; }
+    </style>
+</head>
+<body>
+    <main class="page">
+        <div class="topbar">
+            <div class="brand"><span class="brand-mark"></span><h1>Live Privacy Mode</h1></div>
+            <a class="back-link" href="/">Back to scanner</a>
+        </div>
+
+        <div id="availNotice"></div>
+
+        <div class="grid">
+            <section class="panel">
+                <h2>Protected screen share</h2>
+                <p class="lead">
+                    SnapSecure captures your desktop, masks sensitive regions, and presents the
+                    masked copy on a separate display. In Google Meet choose
+                    <strong>Present now &rarr; Entire screen</strong> and pick the SnapSecure
+                    protected display: participants see the masked desktop while you keep seeing
+                    your original screen.
+                </p>
+
+                <fieldset>
+                    <legend>Protect</legend>
+                    <label class="check"><input type="checkbox" class="cat" value="financial" checked> Bank / Financial information</label>
+                    <label class="check"><input type="checkbox" class="cat" value="identity" checked> Identity information</label>
+                    <label class="check"><input type="checkbox" class="cat" value="credentials" checked> Credentials / Passwords / OTP</label>
+                    <label class="check"><input type="checkbox" class="cat" value="secrets" checked> API keys / Secrets</label>
+                    <label class="check"><input type="checkbox" class="cat" value="contact" checked> Contact information</label>
+                    <label class="check"><input type="checkbox" class="cat" value="personal" checked> Personal information (names, addresses)</label>
+                </fieldset>
+
+                <fieldset>
+                    <legend>Masking</legend>
+                    <select id="maskStyle">
+                        <option value="solid" selected>Black out (solid black)</option>
+                        <option value="blur">Blur</option>
+                        <option value="pixelate">Pixelate</option>
+                    </select>
+                    <small style="color:var(--muted); display:block; margin-top:8px;">Changes apply immediately, also while live.</small>
+                    <label class="check" style="margin-top:10px;"><input type="checkbox" id="failsafeBlur">
+                        Also blur changed areas until they are checked (safest, but blurrier)</label>
+                </fieldset>
+
+                <fieldset>
+                    <legend>Protected output</legend>
+                    <p style="margin:0 0 10px; color:var(--text);">
+                        <strong>Protected Browser Tab</strong> &mdash; share the masked desktop in
+                        <strong>Google Meet &rarr; Present now &rarr; Chrome Tab</strong>.
+                        No driver, no second monitor, no webcam.
+                    </p>
+                    <small class="reason" id="browserReason" style="color:var(--muted); display:block; margin:0 0 8px;"></small>
+                    <small style="color:var(--muted); display:block;" id="outputHint"></small>
+                    <a id="openViewBtn" href="/live/view" target="_blank" rel="noopener"
+                       class="btn" style="display:none; margin-top:10px; text-decoration:none; text-align:center;
+                       padding:11px 16px; border-radius:14px; color:#05120f;
+                       background:linear-gradient(135deg, var(--accent), #aef7e3); font-weight:700;">
+                        Open protected view tab &rarr;
+                    </a>
+                </fieldset>
+
+                <div id="startError"></div>
+                <button id="startBtn" class="btn-start" type="button">Start Live Privacy Mode</button>
+                <button id="stopBtn" class="btn-stop" type="button" style="display:none;">Stop Live Protection</button>
+                <div id="blackoutBox" style="display:none;">
+                    <button id="blackoutBtn" class="btn-blackout" type="button">Hide entire screen from viewers</button>
+                    <small class="blackout-note" id="blackoutNote">Viewers see a black screen; sensitive data keeps being detected and masked underneath.</small>
+                </div>
+            </section>
+
+            <section class="panel">
+                <h2>Status</h2>
+                <div style="margin-bottom:14px;"><span id="dot" class="status-dot off"></span><span id="statusText">Inactive</span></div>
+                <div class="stat-row"><span>Output</span><strong id="outputKind">-</strong></div>
+                <div class="stat-row"><span>Viewers see</span><strong id="viewerState">-</strong></div>
+                <div class="stat-row"><span>Capture display</span><strong id="captureDisplay">-</strong></div>
+                <div class="stat-row"><span>Frames processed</span><strong id="frames">0</strong></div>
+                <div class="stat-row"><span>Detection passes</span><strong id="detections">0</strong></div>
+                <div class="stat-row"><span>Regions hidden</span><strong id="regions">0</strong></div>
+                <div class="stat-row"><span>Last detect time</span><strong id="detms">-</strong></div>
+                <div class="stat-row"><span>Uptime</span><strong id="uptime">-</strong></div>
+
+                <p class="lead" style="margin-top:16px;" id="shareHint">
+                    Choose an output and press Start. Your own monitor always stays unchanged.
+                </p>
+            </section>
+        </div>
+    </main>
+
+    <script>
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const availNotice = document.getElementById('availNotice');
+        const startError = document.getElementById('startError');
+        const openViewBtn = document.getElementById('openViewBtn');
+        const shareHint = document.getElementById('shareHint');
+        let poll = null;
+
+        function categories() {
+            const out = {};
+            document.querySelectorAll('.cat').forEach((c) => { out[c.value] = c.checked; });
+            return out;
+        }
+
+        function refreshOutputHint() {
+            document.getElementById('outputHint').textContent =
+                'Start, then open the protected view tab (button appears below) and, in Google Meet: '
+                + 'Present now > Chrome Tab > "SnapSecure Protected View".';
+        }
+
+        function renderAvailability(av) {
+            av = av || {};
+            const br = document.getElementById('browserReason');
+            if (br) br.textContent = av.browser_ready
+                ? 'Ready. No driver, second monitor, or webcam needed.'
+                : 'Unavailable: screen capture (mss) not installed. Run: pip install mss';
+            startBtn.disabled = !av.browser_ready;
+            if (av.browser_ready) { availNotice.innerHTML = ''; return; }
+            const setup = (av.setup || []).map((x) => `<li>${x}</li>`).join('');
+            availNotice.innerHTML =
+                `<div class="notice warn"><strong>One-time setup needed.</strong><ul>${setup}</ul></div>`;
+        }
+
+        function applyStatus(st) {
+            const dot = document.getElementById('dot');
+            const txt = document.getElementById('statusText');
+            if (st.active) {
+                dot.className = 'status-dot on';
+                txt.textContent = 'Live protection active';
+                startBtn.style.display = 'none';
+                stopBtn.style.display = 'block';
+            } else {
+                dot.className = 'status-dot off';
+                txt.textContent = 'Inactive';
+                startBtn.style.display = 'block';
+                stopBtn.style.display = 'none';
+            }
+            document.getElementById('outputKind').textContent = st.active ? 'Protected Browser Tab' : '-';
+            const cd = st.capture_display;
+            document.getElementById('captureDisplay').textContent =
+                cd ? ('Display ' + cd.index + (cd.width ? ' (' + cd.width + 'x' + cd.height + ')' : '')) : '-';
+            document.getElementById('frames').textContent = st.frames_processed ?? 0;
+            document.getElementById('detections').textContent = st.detections_run ?? 0;
+            document.getElementById('regions').textContent = st.regions_hidden ?? 0;
+            document.getElementById('detms').textContent = st.last_detect_ms ? st.last_detect_ms + ' ms' : '-';
+            document.getElementById('uptime').textContent = st.uptime_s ? st.uptime_s + ' s' : '-';
+            if (openViewBtn) openViewBtn.style.display = st.active ? 'block' : 'none';
+            document.getElementById('blackoutBox').style.display = st.active ? 'block' : 'none';
+            setBlackoutUi(!!st.blackout, st.hotkey);
+            document.getElementById('viewerState').textContent = !st.active ? '-'
+                : (st.blackout ? 'Black screen (hidden)' : 'Your screen, sensitive data masked');
+            if (st.active && st.share_hint && shareHint) shareHint.textContent = st.share_hint;
+            if (st.availability) renderAvailability(st.availability);
+        }
+
+        const blackoutBtn = document.getElementById('blackoutBtn');
+        function setBlackoutUi(on, hotkey) {
+            blackoutBtn.classList.toggle('on', on);
+            const key = hotkey ? ` (${hotkey})` : '';
+            blackoutBtn.textContent = (on ? 'Show screen to viewers' : 'Hide entire screen from viewers') + key;
+        }
+        blackoutBtn.addEventListener('click', async () => {
+            blackoutBtn.disabled = true;
+            try {
+                const st = await (await fetch('/live/blackout', { method: 'POST' })).json();
+                if (st.ok) setBlackoutUi(st.blackout);
+            } finally { blackoutBtn.disabled = false; refresh(); }
+        });
+
+        // Style / category changes take effect in a running session too.
+        async function pushSettings() {
+            try {
+                await fetch('/live/settings', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mask_style: document.getElementById('maskStyle').value, categories: categories() }),
+                });
+            } catch (e) { /* not running: used on next Start */ }
+        }
+        document.getElementById('maskStyle').addEventListener('change', pushSettings);
+        document.querySelectorAll('.cat').forEach((c) => c.addEventListener('change', pushSettings));
+
+        async function refresh() {
+            try {
+                const st = await (await fetch('/live/status', { cache: 'no-store' })).json();
+                applyStatus(st);
+            } catch (e) { /* transient */ }
+        }
+
+        startBtn.addEventListener('click', async () => {
+            startBtn.disabled = true;
+            startError.innerHTML = '';
+            try {
+                const res = await fetch('/live/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        categories: categories(),
+                        mask_style: document.getElementById('maskStyle').value,
+                        failsafe_blur: document.getElementById('failsafeBlur').checked,
+                        output: 'browser',
+                    }),
+                });
+                let data;
+                try { data = await res.json(); }
+                catch (e) { data = { ok: false, error: `Server returned ${res.status}.` }; }
+                if (!data.ok) {
+                    const setup = (data.setup || []).map((x) => `<li>${x}</li>`).join('');
+                    startError.innerHTML = `<div class="notice err"><strong>Could not start Live Privacy Mode.</strong>` +
+                        `<div style="margin-top:6px;">${data.error || 'Unknown error.'}</div>` +
+                        (setup ? `<ul>${setup}</ul>` : '') + `</div>`;
+                } else {
+                    if (data.share_hint && shareHint) shareHint.textContent = data.share_hint;
+                    if (openViewBtn) openViewBtn.style.display = 'block';
+                    window.open('/live/view', '_blank', 'noopener');  // Start is a user gesture
+                }
+            } catch (e) {
+                startError.innerHTML = `<div class="notice err"><strong>Could not reach the server.</strong>` +
+                    `<div style="margin-top:6px;">${e}</div></div>`;
+            } finally {
+                startBtn.disabled = false;
+                refresh();
+            }
+        });
+
+        stopBtn.addEventListener('click', async () => {
+            stopBtn.disabled = true;
+            try { await fetch('/live/stop', { method: 'POST' }); }
+            finally { stopBtn.disabled = false; refresh(); }
+        });
+
+        refreshOutputHint();
+        renderAvailability({{ availability|tojson }});
+        refresh();
+        poll = setInterval(refresh, 1000);
+    </script>
+</body>
+</html>

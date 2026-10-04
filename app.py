@@ -16,8 +16,8 @@ from io import BytesIO
 import cv2
 import numpy as np
 from flask import (
-    Flask, abort, jsonify, make_response, redirect, render_template, request,
-    send_file, url_for,
+    Flask, Response, abort, jsonify, make_response, redirect, render_template,
+    request, send_file, url_for,
 )
 from werkzeug.utils import secure_filename
 
@@ -34,8 +34,12 @@ from modules.masker import (
 )
 from modules.memory_store import RAM_STORE
 from modules.ml_classifier import _train_classifier
-from modules.nlp_analyzer import _load_spacy_model
-from modules.ocr import extract_text, scan_with_patch_optimization
+from modules.nlp_analyzer import _load_gliner_model, _load_spacy_model
+from modules.ocr import _get_rapidocr_engine, extract_text, scan_with_patch_optimization
+from modules.live_privacy import (
+    availability as live_availability, current_stream_sink, live_status,
+    set_live_blackout, start_live_session, stop_live_session, update_live_settings,
+)
 from modules.preprocessor import decode_image, preprocess_image
 from modules.riskScore import calculate_risk
 
@@ -57,6 +61,9 @@ MAX_BATCH_FILES = max(1, min(
     int(os.environ.get("SNAPSECURE_MAX_BATCH_FILES", "10")), MAX_ACTIVE_SCANS
 ))
 # Whole multipart request (all screenshots together).
+# Always serve the current templates/static files (no stale compiled template
+# after an edit). Cheap for this local, single-user app.
+app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["MAX_CONTENT_LENGTH"] = (
     int(os.environ.get("SNAPSECURE_MAX_REQUEST_MB", "60")) * 1024 * 1024
 )
@@ -169,6 +176,12 @@ def analyze_image(image, ocr_mode="lite", progress=None):
     extracted, ocr_status = scan_with_patch_optimization(
         image, return_status=True, debug=DEBUG_DETECTIONS
     )
+    # The requested scan mode ("lite"/"deep") is user-facing metadata and must
+    # be preserved separately from the internal OCR engine. Set it here so it is
+    # correct regardless of what the engine reports as its own mode.
+    if isinstance(ocr_status, dict):
+        ocr_status.setdefault("engine_mode", ocr_status.get("mode", "rapidocr_full"))
+        ocr_status["mode"] = ocr_mode
     full_text = _full_ocr_text(extracted)
 
     report("detecting")
@@ -262,8 +275,8 @@ def _ensure_models_warm():
 
     ``lru_cache`` does not stop two threads from building the same model at
     the same time; loading here under a lock avoids duplicate spaCy loads and
-    classifier training when a batch starts. EasyOCR keeps its own lock and is
-    still loaded only when a scan actually needs it.
+    classifier training when a batch starts. The OCR engine keeps its own
+    lock and is loaded here so the first batch frame does not pay for it.
     """
     global _MODELS_WARM
     if _MODELS_WARM:
@@ -271,7 +284,7 @@ def _ensure_models_warm():
     with _WARM_LOCK:
         if _MODELS_WARM:
             return
-        for loader in (_load_spacy_model, _train_classifier):
+        for loader in (_get_rapidocr_engine, _load_gliner_model, _load_spacy_model, _train_classifier):
             try:
                 loader()
             except Exception as exc:  # Each analyzer already has a fallback.
@@ -319,6 +332,7 @@ def _scan_summary(scan):
         "finding_types": [{"type": key, "count": value} for key, value in counts.items()],
         "ocr_label": ocr.get("label"),
         "ocr_mode": ocr.get("mode"),
+        "ocr_engine": ocr.get("engine_mode"),
         "tesseract_confidence": ocr.get("tesseract_confidence"),
         "easyocr_fallback": ocr.get("easyocr_fallback_triggered"),
         "total_scan_time": ocr.get("total_scan_time"),
@@ -335,7 +349,8 @@ def _run_batch_job(batch_id, job, image_bytes, ocr_mode):
     started = time.perf_counter()
     _update_job(job, status="processing", stage="decoding", started_at=time.time())
     try:
-        _ensure_models_warm()
+        # Models are warmed once in _start_batch before any worker is submitted,
+        # so workers never contend on the warm-up lock or saturate the pool.
         image = decode_image(image_bytes)
         extracted, findings, risk, context = analyze_image(
             image, ocr_mode, progress=lambda stage: _update_job(job, stage=stage)
@@ -395,6 +410,13 @@ def _start_batch(files, ocr_mode):
         _BATCHES[batch_id] = batch
         _BATCHES.move_to_end(batch_id)
     _cleanup_batches()
+
+    # Warm shared models once, up front, while still on the request thread. This
+    # keeps the heavy first-load out of the worker threads (which otherwise
+    # serialize on the warm-up lock and stall the concurrency barrier) and out of
+    # the client's status-poll window.
+    if pending:
+        _ensure_models_warm()
 
     executor = _get_batch_executor()
     for job, image_bytes in pending:
@@ -602,6 +624,96 @@ def _rule_form_values():
         "fixed_value": request.form.get("fixed_value", ""),
         "fixed_length": request.form.get("fixed_length", ""),
     }
+
+
+@app.route("/live")
+def live_home():
+    # No-store so the browser never shows a cached older version of this page.
+    return _no_store(make_response(
+        render_template("live.html", availability=live_availability())
+    ))
+
+
+@app.route("/live/start", methods=["POST"])
+def live_start():
+    # Live mode drives a local virtual camera; it is never triggered by page
+    # content, only by this explicit user action.
+    payload = request.get_json(silent=True) or {}
+    result = start_live_session(payload)
+    return _no_store(jsonify(result)), (200 if result.get("ok") else 503)
+
+
+@app.route("/live/stop", methods=["POST"])
+def live_stop():
+    return _no_store(jsonify(stop_live_session()))
+
+
+@app.route("/live/blackout", methods=["POST"])
+def live_blackout():
+    # Presenter control: {"on": true|false}, or no body to toggle. Hides the
+    # whole shared view; sensitive-data masking keeps running underneath.
+    payload = request.get_json(silent=True) or {}
+    on = payload.get("on")
+    result = set_live_blackout(None if on is None else bool(on))
+    return _no_store(jsonify(result)), (200 if result.get("ok") else 409)
+
+
+@app.route("/live/settings", methods=["POST"])
+def live_settings():
+    result = update_live_settings(request.get_json(silent=True) or {})
+    return _no_store(jsonify(result)), (200 if result.get("ok") else 409)
+
+
+@app.route("/live/status")
+def live_status_route():
+    return _no_store(jsonify(live_status()))
+
+
+@app.route("/live/view")
+def live_view():
+    # A standalone page the user shares via Google Meet: Present now -> Chrome Tab.
+    # It renders the live masked stream full-bleed; title is the share target name.
+    return _no_store(make_response(render_template("live_view.html")))
+
+
+@app.route("/live/stream")
+def live_stream():
+    """MJPEG stream of the masked desktop for the shared Chrome tab."""
+    keepalive_s = 2.0  # resend the last frame on a static screen so the tab never shows a stale part
+
+    def part(jpeg):
+        # Content-Length lets the browser show each frame as soon as it arrives,
+        # instead of waiting for the next boundary (frames are only sent on change).
+        return (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+
+    def generate():
+        last_seq = -1
+        no_session = 0.0
+        while True:
+            sink = current_stream_sink()
+            if sink is None:
+                # Not running: end the request quickly instead of spinning; the
+                # view page reconnects when Live Privacy starts.
+                if no_session >= 2.0:
+                    return
+                time.sleep(0.25)
+                no_session += 0.25
+                continue
+            no_session = 0.0
+            # Blocks until a new masked frame exists (no polling while static).
+            jpeg, seq = sink.wait_for(last_seq, timeout=keepalive_s)
+            if getattr(sink, "closed", False):
+                return
+            if jpeg is None:
+                continue
+            last_seq = seq
+            yield part(jpeg)
+
+    response = Response(generate(), mimetype="multipart/x-mixed-replace; boundary=frame")
+    response.headers["Cache-Control"] = "no-store, private, max-age=0"
+    response.headers["X-Accel-Buffering"] = "no"
+    return response
 
 
 @app.route("/custom-rules", methods=["GET", "POST"])

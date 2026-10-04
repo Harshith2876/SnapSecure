@@ -847,6 +847,21 @@ def detect_sensitive_data(text, extracted=None, image=None):
     pan_matches = _find_matches_with_bbox(r'\b[A-Z]{5}[0-9O]{4}[A-Z]\b', search_text, token_spans)
     _append_unique(findings, 'PAN Number', pan_matches)
 
+    # Recover PANs that OCR split across tokens on a SINGLE visual line
+    # (e.g. RapidOCR emitting "UVWXY" and "9753M" as two boxes -> "UVWXY 9753M").
+    # Despacing is scoped to one line and the PAN shape is strict with alnum
+    # boundaries, so this adds no cross-line/substring false positives. The
+    # region matcher re-locates the box by spanning the contributing tokens.
+    pan_shape_re = re.compile(r'(?<![A-Z0-9])[A-Z]{5}[0-9O]{4}[A-Z](?![A-Z0-9])')
+    existing_pans = {f['value'] for f in findings if f.get('type') == 'PAN Number'}
+    for line in detection_lines:
+        despaced = re.sub(r'\s+', '', line or '')
+        for pm in pan_shape_re.finditer(despaced):
+            value = pm.group(0)
+            if value not in existing_pans:
+                _append_unique(findings, 'PAN Number', [value])
+                existing_pans.add(value)
+
     # Phone number pattern (Indian mobile numbers)
     phone_matches = _find_matches_with_bbox(r'\b[6-9]\d{9}\b', search_text, token_spans)
     _append_unique(findings, 'Phone Number', phone_matches)
@@ -860,9 +875,23 @@ def detect_sensitive_data(text, extracted=None, image=None):
     elif text:
         findings.extend(extract_vertical_address_blocks(None, text))
 
-    # Credit cards (False Positive Fix: Reject strings starting with Order/Txn prefixes)
-    card_pattern = r"(?i)(?<!(?:TXN|ORD|REF|QM|BK|PZP)[-\s]?)\b(?:\d[ -]*?){13,16}\b"
-    card_matches = _find_matches_with_bbox(card_pattern, search_text, token_spans, flags=re.IGNORECASE)
+    # Credit cards. The previous pattern used a variable-width lookbehind, which
+    # Python's built-in `re` cannot compile; the error was swallowed and card
+    # detection silently produced nothing wherever the `regex` package was
+    # absent. This fixed-width guard plus a code-side label check compiles under
+    # both engines and still rejects Order/Txn/Ref prefixes.
+    card_candidate_re = re.compile(r"(?<![A-Za-z0-9])(?:\d[ -]*?){13,16}(?![A-Za-z0-9])")
+    card_label_re = re.compile(r"(?:TXN|ORD|REF|QM|BK|PZP)[-\s]?$", re.IGNORECASE)
+    card_matches = []
+    for m in card_candidate_re.finditer(search_text or ""):
+        val = m.group(0).strip()
+        if not val:
+            continue
+        preceding = (search_text or "")[max(0, m.start() - 6):m.start()]
+        if card_label_re.search(preceding):
+            continue
+        bbox = map_match_to_tokens(m.start(), m.end(), token_spans) if token_spans else None
+        card_matches.append((val, bbox))
     _append_unique(findings, 'Credit Card', card_matches)
 
     # UPI ID pattern

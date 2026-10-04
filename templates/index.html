@@ -181,6 +181,19 @@
             transform: translateY(-1px);
         }
 
+        .file-zone.dragging {
+            border-style: solid;
+            border-color: var(--accent);
+            background: rgba(105, 240, 199, 0.08);
+        }
+
+        .file-zone .drop-hint {
+            display: block;
+            margin-bottom: 10px;
+            color: var(--muted);
+            font-size: 0.9rem;
+        }
+
         .file-zone-title {
             display: block;
             margin-bottom: 10px;
@@ -342,8 +355,9 @@
                 <h2>Scan Screenshots</h2>
                 <p>Upload one screenshot, or select several at once (up to {{ max_batch_files }}) to analyze them together.</p>
                 <form id="uploadForm" action="/upload" method="POST" enctype="multipart/form-data">
-                    <label class="file-zone">
-                        <span class="file-zone-title">Choose Screenshots</span>
+                    <label class="file-zone" id="fileZone">
+                        <span class="file-zone-title">Choose or Drop Screenshots</span>
+                        <span class="drop-hint">Drag screenshots here, or pick them below. Drops add to the selection.</span>
                         <input id="screenshotInput" type="file" name="screenshot" accept="image/*" multiple required>
                         <small>
                             Best results come from clear screenshots with visible field labels such as
@@ -370,6 +384,10 @@
             <article class="detail-card">
                 <h3>Private By Design</h3>
                 <p>Originals and OCR variants remain in short-lived memory. Only the current generated preview can be requested.</p>
+            </article>
+            <article class="detail-card">
+                <h3>Live Privacy Mode</h3>
+                <p><a class="settings-link" href="/live">Share your screen with sensitive data hidden from viewers</a>. Your own screen stays unchanged.</p>
             </article>
             <article class="detail-card">
                 <h3>Client Rules</h3>
@@ -408,6 +426,48 @@
             }
 
             input.addEventListener('change', refresh);
+
+            // Drag and drop: anywhere on the page, highlighted on the upload box.
+            // Dropped images are added to what is already selected.
+            const zone = document.getElementById('fileZone');
+            let dragDepth = 0;
+            const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
+            document.addEventListener('dragenter', (event) => {
+                if (!hasFiles(event)) return;
+                dragDepth += 1;
+                zone.classList.add('dragging');
+            });
+            document.addEventListener('dragleave', () => {
+                dragDepth = Math.max(0, dragDepth - 1);
+                if (dragDepth === 0) zone.classList.remove('dragging');
+            });
+            document.addEventListener('dragover', (event) => {
+                if (!hasFiles(event)) return;
+                event.preventDefault();          // allow dropping
+                event.dataTransfer.dropEffect = 'copy';
+            });
+            document.addEventListener('drop', (event) => {
+                if (!hasFiles(event)) return;
+                event.preventDefault();          // never let the browser open the image
+                dragDepth = 0;
+                zone.classList.remove('dragging');
+                const dropped = Array.from(event.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
+                if (!dropped.length) {
+                    note.textContent = 'Only image files can be scanned.';
+                    note.classList.add('error');
+                    return;
+                }
+                const merged = new DataTransfer();
+                const seen = new Set();
+                for (const file of [...(input.files || []), ...dropped]) {
+                    const key = `${file.name}|${file.size}|${file.lastModified}`;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    merged.items.add(file);
+                }
+                input.files = merged.files;
+                refresh();
+            });
             form.addEventListener('submit', (event) => {
                 if ((input.files || []).length > maxFiles) {
                     event.preventDefault();

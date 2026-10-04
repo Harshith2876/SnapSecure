@@ -385,7 +385,7 @@
             justify-content: center;
             align-items: center;
             min-height: 280px;
-            max-height: 78vh;
+            max-height: var(--preview-max, 78vh);
             overflow: hidden;
         }
 
@@ -393,7 +393,7 @@
             position: relative;
             display: inline-block;
             max-width: 100%;
-            max-height: calc(78vh - 32px);
+            max-height: calc(var(--preview-max, 78vh) - 32px);
             line-height: 0;
             user-select: none;
             -webkit-user-select: none;
@@ -402,7 +402,7 @@
         .image-stage img {
             display: block;
             max-width: 100%;
-            max-height: calc(78vh - 32px);
+            max-height: calc(var(--preview-max, 78vh) - 32px);
             width: auto;
             height: auto;
             border-radius: 16px;
@@ -487,13 +487,8 @@
                 align-items: flex-start;
             }
 
-            .preview-shell {
-                max-height: 65vh;
-            }
-
-            .image-stage,
-            .image-stage img {
-                max-height: calc(65vh - 32px);
+            body:not(.embedded) {
+                --preview-max: 65vh;
             }
         }
 
@@ -502,6 +497,11 @@
         body.embedded::before { display: none; }
         body.embedded .page { width: 100%; padding: 0; }
         body.embedded .sidebar { position: static; }
+        /* Inside the iframe "vh" is the frame's own height, and the batch page
+           grows the frame to fit its content, so a vh cap never bites and the
+           screenshot rendered full width. The batch page passes the space left
+           in its real window instead (--host-preview-max). */
+        body.embedded { --preview-max: var(--host-preview-max, 520px); }
     </style>
 </head>
 <body{% if embed %} class="embedded"{% endif %}>

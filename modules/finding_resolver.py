@@ -615,5 +615,5 @@ def resolve_findings(findings, extracted=None, debug=False):
         print(f"Raw findings: {len(findings or [])}")
         print(f"Final findings: {len(resolved)}")
         for finding in removed:
-            print(f"Removed duplicate: {finding.get('type')} = {finding.get('value')}")
+            print(f"Removed duplicate: {finding.get('type')}")
     return resolved

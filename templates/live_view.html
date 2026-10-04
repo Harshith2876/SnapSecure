@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SnapSecure Protected View</title>
+    <style>
+        html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+        #stream {
+            position: absolute; inset: 0; width: 100%; height: 100%;
+            object-fit: contain; background: #000; display: block;
+        }
+        #hint {
+            position: absolute; left: 0; right: 0; bottom: 0; margin: 0;
+            padding: 8px 14px; text-align: center;
+            font-family: "Segoe UI", sans-serif; font-size: 13px; color: #9fb0cc;
+            background: rgba(0, 0, 0, 0.55);
+        }
+        #waiting {
+            position: absolute; inset: 0; display: flex; align-items: center;
+            justify-content: center; color: #69f0c7; font-family: "Segoe UI", sans-serif;
+            font-size: 18px; text-align: center; padding: 24px;
+        }
+    </style>
+</head>
+<body>
+    <div id="waiting">Waiting for SnapSecure Live Privacy to start&hellip;<br>
+        <span style="color:#9fb0cc;font-size:14px;">Start Live Privacy Mode on the SnapSecure page, then share this tab.</span>
+    </div>
+    <img id="stream" alt="SnapSecure protected view" style="display:none;">
+    <p id="hint">Share this tab in Google Meet: Present now &rarr; Chrome Tab &rarr; &ldquo;SnapSecure Protected View&rdquo;.</p>
+    <script>
+        const img = document.getElementById('stream');
+        const waiting = document.getElementById('waiting');
+        let streaming = false;
+        function showWaiting() {
+            waiting.style.display = 'flex'; img.style.display = 'none';
+        }
+        function connect() {
+            streaming = true;
+            // cache-bust so a reconnect after Stop/Start gets a fresh stream
+            img.src = '/live/stream?t=' + Date.now();
+        }
+        function disconnect() {
+            streaming = false;
+            img.removeAttribute('src');   // closes the stream request
+            showWaiting();
+        }
+        img.addEventListener('load', () => { waiting.style.display = 'none'; img.style.display = 'block'; });
+        // "error" fires if the stream ends before a frame; the status check below reconnects.
+        img.addEventListener('error', () => { streaming = false; showWaiting(); });
+        // Follow Start/Stop: connect only while Live Privacy is active, so an idle
+        // tab holds no open stream.
+        async function sync() {
+            try {
+                const st = await (await fetch('/live/status', { cache: 'no-store' })).json();
+                if (st.active && !streaming) connect();
+                else if (!st.active && streaming) disconnect();
+            } catch (e) { /* server restarting; try again next tick */ }
+        }
+        sync();
+        setInterval(sync, 2000);
+    </script>
+</body>
+</html>

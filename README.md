@@ -115,9 +115,48 @@ Settings (environment variables):
 | `SNAPSECURE_MAX_FILE_MB` | `15` | Size limit per screenshot |
 | `SNAPSECURE_MAX_REQUEST_MB` | `60` | Size limit for the whole upload |
 
-Tesseract can also start its own internal threads. If a batch is slower than
-expected on your PC, try setting `OMP_THREAD_LIMIT=1` before starting the app,
-then compare with `python scripts\benchmark_batch.py 5`.
+The OCR engine (RapidOCR via ONNX Runtime) uses several CPU threads per image.
+If a batch is slower than expected on your PC, try setting `OMP_THREAD_LIMIT=1`
+before starting the app, then compare with `python scripts\benchmark_batch.py 5`.
+
+## Live Privacy Mode (protected screen sharing)
+
+Open **Live Privacy Mode** from the homepage (or go to `/live`). SnapSecure
+captures your screen, hides sensitive regions, and publishes the masked video to
+a **virtual camera**. Your monitor keeps showing the original; anyone who selects
+the SnapSecure virtual camera in Google Meet / Zoom / Teams sees the masked
+version. The real screen is never modified and nothing is written to disk or sent
+off the machine.
+
+Why a virtual camera and not an on-screen overlay: Windows composites one image
+that both your monitor and every screen-capture API read, so an overlay that
+hides data from viewers also hides it from you, and `SetWindowDisplayAffinity`
+only works on windows your own process created (it is denied on Chrome or the
+desktop). A separate video source is the only way to show you the original while
+viewers get the masked frames.
+
+One-time setup on the PC:
+
+```bat
+.venv\Scripts\activate
+pip install mss pyvirtualcam
+```
+
+Install OBS Studio and click **Start Virtual Camera** once (then close OBS) so
+the virtual-camera device is registered on Windows. After that, start SnapSecure,
+open Live Privacy Mode, choose the categories to protect and a masking style
+(blur / solid / pixelate), and click **Start**. In your meeting app, pick the
+virtual camera shown on the status panel as your camera source.
+
+Performance: the outgoing video runs at the target frame rate while OCR and
+detection run on a background thread and refresh the masked regions a few times a
+second; unchanged screens skip OCR entirely. Fast-moving content can briefly lag
+the mask by one detection cycle, so treat it as a strong aid, not a guarantee for
+rapidly scrolling secrets.
+
+Not included (emergency blackout): a full-screen panic shield that blacks out the
+screen for both you and viewers is a different, symmetric tool; it is documented
+as an option but not wired in, because it hides the screen from you as well.
 
 ## Add a custom sensitive-data type
 
@@ -227,4 +266,4 @@ If the `tests/` folder is present in your development copy, use:
 python -m unittest discover -s tests -v
 ```
 
-The tests cover multi-screenshot batches (isolation, concurrency, per-image errors), privacy-safe uploads, duplicate resolution, email repair, heading-based detection, custom rules, and risk reduction.
+The tests cover Live Privacy Mode (detection reuse, masking, frame isolation, no value leakage, session start/stop), multi-screenshot batches (isolation, concurrency, per-image errors), privacy-safe uploads, duplicate resolution, email repair, heading-based detection, custom rules, and risk reduction.

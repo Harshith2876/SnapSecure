@@ -12,17 +12,62 @@ import numpy as np
 
 _RAPIDOCR_ENGINE = None
 _RAPIDOCR_LOCK = threading.Lock()
+# RapidOCR rebuilds per-call resize state on the engine object, so one engine
+# must never run two images at once. Instead of one engine behind a lock, keep
+# a small POOL of engines, each with its own share of the CPU threads: two
+# screenshots then OCR in parallel. Measured on 4 real 1920x1200 screenshots:
+# 1 engine (all threads) 54 s, 2 engines x 8 threads 34 s, 3-4 engines no better.
+_OCR_ENGINE_COUNT = max(1, int(os.environ.get("SNAPSECURE_OCR_ENGINES", "2")))
+_OCR_POOL = None              # queue.Queue of idle engines
+_OCR_POOL_LOCK = threading.Lock()
+
+
+def _build_rapidocr_engine(threads):
+    """One RapidOCR engine whose ONNX sessions use ``threads`` threads and do
+    not spin-wait (spinning threads from two engines fight over the cores)."""
+    import onnxruntime as ort
+    import rapidocr_onnxruntime.utils as rapid_utils
+    from rapidocr_onnxruntime import RapidOCR
+
+    base = rapid_utils.SessionOptions
+
+    class _PoolSessionOptions(base):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.intra_op_num_threads = threads
+            self.add_session_config_entry("session.intra_op.allow_spinning", "0")
+
+    rapid_utils.SessionOptions = _PoolSessionOptions
+    try:
+        return RapidOCR(use_angle_cls=False)
+    finally:
+        rapid_utils.SessionOptions = base
+
+
+def _get_ocr_pool():
+    """Thread-safe lazy creation of the engine pool."""
+    global _OCR_POOL, _RAPIDOCR_ENGINE
+    if _OCR_POOL is not None:
+        return _OCR_POOL
+    with _OCR_POOL_LOCK:
+        if _OCR_POOL is None:
+            import queue
+            usable = max(1, ((os.cpu_count() or 4) * 3) // 4)   # leave room for the UI/other work
+            threads = max(1, usable // _OCR_ENGINE_COUNT)
+            pool = queue.Queue()
+            engines = [_build_rapidocr_engine(threads) for _ in range(_OCR_ENGINE_COUNT)]
+            for engine in engines:
+                pool.put(engine)
+            _RAPIDOCR_ENGINE = engines[0]
+            _OCR_POOL = pool
+    return _OCR_POOL
 
 
 def _get_rapidocr_engine():
-    """Thread-safe singleton for RapidOCR ONNX model initialization."""
-    global _RAPIDOCR_ENGINE
-    if _RAPIDOCR_ENGINE is not None:
-        return _RAPIDOCR_ENGINE
-    with _RAPIDOCR_LOCK:
-        if _RAPIDOCR_ENGINE is None:
-            from rapidocr_onnxruntime import RapidOCR
-            _RAPIDOCR_ENGINE = RapidOCR(use_angle_cls=False)
+    """Thread-safe singleton accessor kept for callers that warm the OCR up.
+
+    Builds the whole engine pool; returns its first engine."""
+    _get_ocr_pool()
     return _RAPIDOCR_ENGINE
 
 
@@ -304,7 +349,7 @@ def _convert_rapidocr_result(raw_result, img_w=10000.0, img_h=10000.0):
     return _assign_spatial_lines(items)
 
 
-def extract_text_from_image(image_cv_or_path, return_status=False, debug=False):
+def extract_text_from_image(image_cv_or_path, return_status=False, debug=False, mode="lite"):
     """Run RapidOCR directly on an uncompressed raw RGB NumPy image in a single full-frame matrix pass.
 
     Parameters:
@@ -323,8 +368,12 @@ def extract_text_from_image(image_cv_or_path, return_status=False, debug=False):
 
     img_h, img_w = image_rgb.shape[:2]
 
-    engine = _get_rapidocr_engine()
-    raw_result, _elapse = engine(image_rgb)
+    pool = _get_ocr_pool()
+    engine = pool.get()          # waits only if every engine is busy
+    try:
+        raw_result, _elapse = engine(image_rgb)
+    finally:
+        pool.put(engine)
     ocr_time = round(time.perf_counter() - start_time, 4)
 
     extracted = _convert_rapidocr_result(raw_result, img_w=float(img_w), img_h=float(img_h))
@@ -335,7 +384,10 @@ def extract_text_from_image(image_cv_or_path, return_status=False, debug=False):
     status = {
         "label": "RapidOCR (Raw RGB)",
         "engines": ["rapidocr"],
-        "mode": "rapidocr_full",
+        # The requested scan mode is preserved for metadata/UI; the actual
+        # engine path is recorded separately so nothing is lost.
+        "mode": mode,
+        "engine_mode": "rapidocr_full",
         "raw_count": len(raw_result) if raw_result else 0,
         "merged_count": len(extracted),
         "total_ocr_time": ocr_time,
@@ -351,11 +403,11 @@ def extract_text_from_image(image_cv_or_path, return_status=False, debug=False):
     return (extracted, status) if return_status else extracted
 
 
-def scan_with_patch_optimization(image_cv_or_path, return_status=False, debug=False):
+def scan_with_patch_optimization(image_cv_or_path, return_status=False, debug=False, mode="lite"):
     """Direct single-pass full-frame RapidOCR scanner (eliminates sequential patch crop overhead)."""
-    return extract_text_from_image(image_cv_or_path, return_status=return_status, debug=debug)
+    return extract_text_from_image(image_cv_or_path, return_status=return_status, debug=debug, mode=mode)
 
 
 def extract_text(image_variants, mode="lite", return_status=False, debug=False):
     """Unified entry point routing to raw RGB full-frame RapidOCR."""
-    return extract_text_from_image(image_variants, return_status=return_status, debug=debug)
+    return extract_text_from_image(image_variants, return_status=return_status, debug=debug, mode=mode)

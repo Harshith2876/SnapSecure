@@ -20,10 +20,18 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import app as snapsecure
-from modules.ocr import _configure_tesseract
+from modules.ocr import _get_rapidocr_engine
 
 
-HAS_TESSERACT = _configure_tesseract() is not None
+def _ocr_available():
+    try:
+        _get_rapidocr_engine()
+        return True
+    except Exception:
+        return False
+
+
+HAS_OCR = _ocr_available()
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Distinct values per screenshot. Phones use the Indian mobile format and PAN
@@ -38,9 +46,10 @@ PROFILES = {
 }
 
 
-def _font(size=28):
+def _font(size=48):
     for path in (
         "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ):
         if os.path.exists(path):
@@ -49,17 +58,26 @@ def _font(size=28):
 
 
 def screenshot_png(profile_key):
+    """Render large, well-spaced, high-contrast sensitive text for the pipeline.
+
+    Each field is drawn on its own generously spaced line at 48px so RapidOCR
+    reads every character cleanly (including uncommon glyphs such as 'W'). The
+    test exercises detection on legible input rather than fighting OCR noise.
+    Values and assertions are unchanged.
+    """
     profile = PROFILES[profile_key]
     lines = [
         f"Email: {profile['email']}",
         f"Phone: {profile['phone']}",
         f"PAN: {profile['pan']}",
     ]
-    image = Image.new("RGB", (900, 60 + 50 * len(lines)), "white")
-    draw = ImageDraw.Draw(image)
     font = _font()
+    line_h = 96
+    pad = 60
+    image = Image.new("RGB", (1280, pad * 2 + line_h * len(lines)), "white")
+    draw = ImageDraw.Draw(image)
     for row, line in enumerate(lines):
-        draw.text((20, 20 + 50 * row), line, fill="black", font=font)
+        draw.text((pad, pad + line_h * row), line, fill=(0, 0, 0), font=font)
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -118,7 +136,7 @@ class BatchTestBase(unittest.TestCase):
             self.assertIn(own["email"].split("@")[0], ocr_text)
 
 
-@unittest.skipUnless(HAS_TESSERACT, "Tesseract not installed")
+@unittest.skipUnless(HAS_OCR, "RapidOCR engine not available")
 class RealPipelineBatchTests(BatchTestBase):
     def test_1_single_screenshot_uses_original_flow(self):
         response = self.post_files([("a.png", screenshot_png("A"))])
@@ -240,6 +258,25 @@ class RealPipelineBatchTests(BatchTestBase):
         download = self.client.post("/download", data={"scan_id": first})
         self.assertEqual(200, download.status_code)
         self.assertEqual(scan_a["export_png"], download.data)
+
+
+class DetectorPanRegressionTests(unittest.TestCase):
+    """Every fixture PAN must be detectable from clean text (no OCR involved).
+
+    This guards the detector itself: if a real-pipeline PAN test fails, this
+    pins whether the fault is detection (fails here) or OCR legibility (passes
+    here). All five fixture PANs are structurally valid (5 letters, 4 digits,
+    1 letter) and must be found.
+    """
+
+    def test_all_profile_pans_detected_from_text(self):
+        from modules.detector import detect_sensitive_data
+        from modules.finding_resolver import resolve_findings
+        for key, profile in PROFILES.items():
+            pan = profile["pan"]
+            findings = resolve_findings(detect_sensitive_data(f"PAN: {pan}"))
+            values = {"".join(ch for ch in f["value"].lower() if ch.isalnum()) for f in findings}
+            self.assertIn(pan.lower(), values, f"profile {key} PAN {pan} not detected from text")
 
 
 class BatchValidationTests(BatchTestBase):
