@@ -19,6 +19,7 @@ from core.clipboard import (
     dhash_distance,
     get_clipboard_text,
     set_clipboard_text,
+    simulate_ctrl_v,
     validate_luhn,
     validate_verhoeff,
 )
@@ -315,3 +316,23 @@ class TestClipboardGuardPipelines:
         assert self.guard.canary_active is False
         assert get_clipboard_text() == "" or get_clipboard_text() is None
         assert "Guarding" in self.statuses
+
+    def test_secure_paste_empty_buffer_returns_false_and_toasts(self):
+        # When no secret is buffered, secure_paste_trigger should fail gracefully
+        success = self.guard.secure_paste_trigger(consume=True)
+        assert success is False
+        assert any("No guarded secret in memory" in m for m, _ in self.toasts)
+
+    def test_secure_paste_success_triggers_info_toast(self):
+        api_key = "ghp_123456789012345678901234567890123456"
+        set_clipboard_text(api_key)
+        self.guard.process_text(api_key)
+
+        success = self.guard.secure_paste_trigger(consume=True)
+        assert success is True
+        assert any("Secret securely pasted" in m for m, lvl in self.toasts if lvl == "info")
+
+    def test_simulate_ctrl_v_execution(self):
+        # Confirms simulate_ctrl_v executes cleanly without unhandled exceptions
+        res = simulate_ctrl_v()
+        assert isinstance(res, bool)

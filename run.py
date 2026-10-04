@@ -86,16 +86,32 @@ def main():
     print(" [*] In-memory zero-disk RAM store active")
 
     components = []
+    watcher_component = None
 
     def _make_watcher():
+        nonlocal watcher_component
         from modules.screenshot_watcher import ScreenshotWatcher
-        return ScreenshotWatcher(host="127.0.0.1", port=5000)
+        watcher = ScreenshotWatcher(host="127.0.0.1", port=5000)
+        # Avoid duplicate clipboard listener lock contention with ClipboardGuard;
+        # ClipboardGuard handles clipboard updates cleanly and forwards detected images.
+        watcher._create_clipboard_listener_window = lambda: None
+        watcher_component = watcher
+        return watcher
 
     def _make_clipboard():
         from core.clipboard import ClipboardGuard
+        on_img = (
+            (lambda img: watcher_component._handle_detected_image(img, source="clipboard"))
+            if watcher_component
+            else None
+        )
         return ClipboardGuard(
             on_toast_callback=lambda msg, lvl: print(f" [*] [CLIPBOARD {lvl.upper()}]: {msg}"),
             on_status_change=lambda status: print(f" [*] [CLIPBOARD STATUS]: {status}"),
+            on_secret_intercepted=lambda dtype, text: print(
+                f" [*] [CLIPBOARD INTERCEPT]: {dtype} protected in RAM buffer. Press Ctrl+Alt+V to paste."
+            ),
+            on_image_detected=on_img,
         )
 
     components.append(_safe_start("Screenshot watcher (PrtScn / Win+Shift+S / Snipping Tool)", _make_watcher))
