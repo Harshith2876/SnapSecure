@@ -785,6 +785,13 @@ def _async_analyze_surveillance(scan_id, image):
 
 @app.route("/surveillance/<scan_id>")
 def surveillance(scan_id):
+    if request.args.get("from_notification") == "1":
+        try:
+            from src.surveillance.camera_trigger import capture_and_check_surfer
+            capture_and_check_surfer(event_type="watchdog_notification_click", async_exec=True)
+        except Exception:
+            pass
+
     scan = _get_scan(scan_id)
     if scan:
         return _render_scan(scan_id, scan)
@@ -862,6 +869,91 @@ def stream_image(scan_id):
     response.headers["Cache-Control"] = "no-store, private, max-age=0"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+@app.route("/result")
+def result_view():
+    scan_id = request.args.get("scan_id")
+    if scan_id:
+        return redirect(url_for("scan_review", scan_id=scan_id))
+    return redirect(url_for("home"))
+
+
+@app.route("/api/surveillance/collab_status")
+def api_collab_status():
+    try:
+        from src.surveillance.camera_trigger import is_collab_mode
+        return jsonify({"collab_mode": is_collab_mode(), "status": "success"})
+    except Exception as exc:
+        return jsonify({"collab_mode": False, "error": str(exc)})
+
+
+@app.route("/api/surveillance/toggle_collab", methods=["GET", "POST"])
+def api_toggle_collab():
+    try:
+        from src.surveillance.camera_trigger import toggle_collab_mode
+        new_state = toggle_collab_mode()
+        return jsonify({"collab_mode": new_state, "status": "success"})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/surveillance/set_collab", methods=["POST"])
+def api_set_collab():
+    try:
+        from src.surveillance.camera_trigger import set_collab_mode, is_collab_mode
+        data = request.get_json(silent=True) or request.form
+        if data and "collab_mode" in data:
+            val = str(data["collab_mode"]).lower() in ("true", "1", "yes")
+            set_collab_mode(val)
+        return jsonify({"collab_mode": is_collab_mode(), "status": "success"})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/surveillance/camera_event", methods=["GET", "POST"])
+def api_camera_event():
+    try:
+        from src.surveillance.camera_trigger import capture_and_check_surfer
+        data = request.get_json(silent=True) or request.form
+        event_type = "manual"
+        if data and "event_type" in data:
+            event_type = data["event_type"]
+        elif request.args.get("event_type"):
+            event_type = request.args.get("event_type")
+        res = capture_and_check_surfer(event_type=event_type)
+        return jsonify(res)
+    except Exception as exc:
+        return jsonify({"status": "error", "error": str(exc)}), 500
+
+
+@app.route("/api/surveillance/check_bystander", methods=["GET", "POST"])
+def api_check_bystander():
+    try:
+        from src.surveillance.camera_trigger import capture_and_check_surfer, get_surveillance_state
+        capture_and_check_surfer(event_type="manual", async_exec=True)
+        return jsonify({"status": "triggered", **get_surveillance_state()})
+    except Exception as exc:
+        return jsonify({"status": "error", "error": str(exc)}), 500
+
+
+@app.route("/api/surveillance/webcam_status")
+def api_webcam_status():
+    try:
+        from src.surveillance.camera_trigger import get_surveillance_state
+        return jsonify(get_surveillance_state())
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/surveillance/incident_log")
+def api_incident_log():
+    try:
+        from src.surveillance.camera_trigger import get_incident_log
+        return jsonify({"incidents": get_incident_log(), "status": "success"})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
 
 
 if __name__ == "__main__":

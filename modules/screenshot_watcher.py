@@ -169,7 +169,13 @@ class ScreenshotWatcher:
 
         def on_click(event=None):
             try:
-                target_url = f"http://{self.host}:{self.port}/surveillance/{scan_id}"
+                # Trigger single-frame shoulder surfer check on notification click
+                try:
+                    from src.surveillance.camera_trigger import capture_and_check_surfer
+                    capture_and_check_surfer(event_type="watchdog_notification_click", async_exec=True)
+                except Exception:
+                    pass
+                target_url = f"http://{self.host}:{self.port}/surveillance/{scan_id}?from_notification=1"
                 webbrowser.open(target_url)
             finally:
                 root.destroy()

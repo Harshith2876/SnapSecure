@@ -294,6 +294,132 @@
             border-color: rgba(255, 94, 135, 0.22);
         }
 
+        .collab-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(105, 240, 199, 0.1);
+            color: #69f0c7;
+            border: 1px solid rgba(105, 240, 199, 0.28);
+            border-radius: 20px;
+            padding: 7px 15px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            width: auto;
+            user-select: none;
+        }
+
+        .collab-badge:hover {
+            transform: translateY(-1px);
+            border-color: rgba(105, 240, 199, 0.5);
+        }
+
+        .collab-badge.active {
+            background: rgba(245, 158, 11, 0.16);
+            color: #fbbf24;
+            border-color: rgba(245, 158, 11, 0.45);
+        }
+
+        .shoulder-surfer-blurred {
+            filter: blur(24px) !important;
+            pointer-events: none !important;
+            transition: filter 0.3s ease;
+        }
+
+        .surfer-alert-modal {
+            position: fixed;
+            top: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 99999;
+            background: rgba(15, 23, 42, 0.95);
+            border: 1px solid rgba(239, 68, 68, 0.5);
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6), 0 0 15px rgba(239, 68, 68, 0.3);
+            padding: 14px 20px;
+            display: none;
+            align-items: center;
+            gap: 16px;
+            max-width: 650px;
+            width: 90%;
+            backdrop-filter: blur(10px);
+            animation: slideDown 0.3s ease-out;
+        }
+
+        .surfer-alert-modal.visible {
+            display: flex;
+        }
+
+        @keyframes slideDown {
+            from { opacity: 0; transform: translate(-50%, -20px); }
+            to { opacity: 1; transform: translate(-50%, 0); }
+        }
+
+        .surfer-alert-icon {
+            font-size: 1.8rem;
+            flex-shrink: 0;
+        }
+
+        .surfer-alert-text {
+            flex-grow: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .surfer-alert-text strong {
+            color: #f87171;
+            font-size: 0.96rem;
+            font-weight: 700;
+        }
+
+        .surfer-alert-text span {
+            color: #cbd5e1;
+            font-size: 0.84rem;
+            line-height: 1.35;
+        }
+
+        .surfer-alert-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-shrink: 0;
+        }
+
+        .btn-dismiss-alert {
+            background: rgba(255, 255, 255, 0.08);
+            color: #f1f5f9;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 6px;
+            padding: 6px 12px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        .btn-dismiss-alert:hover {
+            background: rgba(255, 255, 255, 0.16);
+        }
+
+        .btn-enable-collab {
+            background: rgba(245, 158, 11, 0.2);
+            color: #fbbf24;
+            border: 1px solid rgba(245, 158, 11, 0.4);
+            border-radius: 6px;
+            padding: 6px 12px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .btn-enable-collab:hover {
+            background: rgba(245, 158, 11, 0.35);
+        }
+
         .findings-title {
             display: flex;
             align-items: center;
@@ -513,16 +639,34 @@
                 <span class="brand-mark"></span>
                 <h1>SnapSecure Results</h1>
             </div>
-            {% if batch_id %}
-            <span style="display: flex; gap: 18px; flex-wrap: wrap;">
-                <a class="back-link" href="{{ url_for('batch_view', batch_id=batch_id) }}">Back to batch results</a>
+            <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
+                <button type="button" id="collabModeBtn" class="collab-badge" title="Toggle Collaboration Mode (Ctrl+Shift+C)">
+                    <span id="collabIcon">🛡️</span>
+                    <span id="collabText">Strict Privacy Mode</span>
+                </button>
+                {% if batch_id %}
+                <span style="display: flex; gap: 18px; flex-wrap: wrap;">
+                    <a class="back-link" href="{{ url_for('batch_view', batch_id=batch_id) }}">Back to batch results</a>
+                    <a class="back-link" href="/">Analyze another screenshot</a>
+                </span>
+                {% else %}
                 <a class="back-link" href="/">Analyze another screenshot</a>
-            </span>
-            {% else %}
-            <a class="back-link" href="/">Analyze another screenshot</a>
-            {% endif %}
+                {% endif %}
+            </div>
         </div>
         {% endif %}
+
+        <div id="surferAlertModal" class="surfer-alert-modal" role="alert">
+            <div class="surfer-alert-icon">⚠️</div>
+            <div class="surfer-alert-text">
+                <strong>Shoulder Surfer Detected!</strong>
+                <span id="surferAlertMessage">Multiple faces detected near display. Sensitive output has been temporarily blurred.</span>
+            </div>
+            <div class="surfer-alert-actions">
+                <button type="button" id="dismissAlertBtn" class="btn-dismiss-alert">Dismiss & Unblur (Esc)</button>
+                <button type="button" id="enableCollabAlertBtn" class="btn-enable-collab">Switch to Collab Mode</button>
+            </div>
+        </div>
 
         <section class="layout">
             <aside class="panel sidebar">
@@ -800,6 +944,129 @@
                         triggerRedact(matches[0].index);
                     }
                 });
+            }
+
+            // --- Collaboration Mode & Shoulder Surfer Guard Integration ---
+            const collabBtn = document.getElementById('collabModeBtn');
+            const collabIcon = document.getElementById('collabIcon');
+            const collabText = document.getElementById('collabText');
+            const alertModal = document.getElementById('surferAlertModal');
+            const alertMsg = document.getElementById('surferAlertMessage');
+            const dismissAlertBtn = document.getElementById('dismissAlertBtn');
+            const enableCollabAlertBtn = document.getElementById('enableCollabAlertBtn');
+            const previewShell = document.querySelector('.preview-shell');
+
+            let isCollabModeActive = false;
+            let isBlurActive = false;
+
+            function updateCollabUI(isCollab) {
+                isCollabModeActive = Boolean(isCollab);
+                if (!collabBtn) return;
+                if (isCollabModeActive) {
+                    collabBtn.classList.add('active');
+                    if (collabIcon) collabIcon.textContent = '👥';
+                    if (collabText) collabText.textContent = 'Collab Mode Active - Alerting Suppressed';
+                    collabBtn.title = 'Collaboration Mode: Shoulder-surfer alerts and output blurring suppressed (Ctrl+Shift+C)';
+                    setBlurState(false);
+                } else {
+                    collabBtn.classList.remove('active');
+                    if (collabIcon) collabIcon.textContent = '🛡️';
+                    if (collabText) collabText.textContent = 'Strict Privacy Mode';
+                    collabBtn.title = 'Strict Privacy Mode: Auto-blur and alerts active if shoulder surfer detected (Ctrl+Shift+C)';
+                }
+            }
+
+            function setBlurState(blurred, message) {
+                isBlurActive = Boolean(blurred);
+                const targetEl = previewImg || imageStage || previewShell;
+                if (isBlurActive) {
+                    if (targetEl) targetEl.classList.add('shoulder-surfer-blurred');
+                    if (alertModal) {
+                        if (alertMsg && message) alertMsg.textContent = message;
+                        alertModal.classList.add('visible');
+                    }
+                } else {
+                    if (targetEl) targetEl.classList.remove('shoulder-surfer-blurred');
+                    if (alertModal) alertModal.classList.remove('visible');
+                }
+            }
+
+            async function toggleCollab() {
+                try {
+                    const res = await fetch('/api/surveillance/toggle_collab', { method: 'POST' });
+                    if (res.ok) {
+                        const data = await res.json();
+                        updateCollabUI(data.collab_mode);
+                    }
+                } catch (e) {
+                    console.debug('Failed to toggle collab mode:', e);
+                }
+            }
+
+            async function triggerCameraEvent(eventType) {
+                try {
+                    const res = await fetch('/api/surveillance/camera_event', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ event_type: eventType })
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        if (typeof data.collab_mode === 'boolean') {
+                            updateCollabUI(data.collab_mode);
+                        }
+                        if (data.action === 'blur') {
+                            setBlurState(true, data.alert_message || 'Shoulder surfer detected! Output temporarily blurred.');
+                        } else if (data.collab_mode || data.status === 'multi_face_bypassed_collab_mode') {
+                            setBlurState(false);
+                        }
+                    }
+                } catch (e) {
+                    console.debug('Camera event trigger error:', e);
+                }
+            }
+
+            if (collabBtn) {
+                collabBtn.addEventListener('click', toggleCollab);
+            }
+
+            if (dismissAlertBtn) {
+                dismissAlertBtn.addEventListener('click', () => setBlurState(false));
+            }
+
+            if (enableCollabAlertBtn) {
+                enableCollabAlertBtn.addEventListener('click', async () => {
+                    await toggleCollab();
+                    setBlurState(false);
+                });
+            }
+
+            // Keyboard shortcuts: Ctrl+Shift+C to toggle collab, Esc to dismiss alert/blur
+            window.addEventListener('keydown', (e) => {
+                if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'C' || e.key === 'c')) {
+                    e.preventDefault();
+                    toggleCollab();
+                } else if (e.key === 'Escape' && isBlurActive) {
+                    e.preventDefault();
+                    setBlurState(false);
+                }
+            });
+
+            // Initial Collab Mode state synchronization
+            fetch('/api/surveillance/collab_status')
+                .then(r => r.json())
+                .then(d => {
+                    if (d && typeof d.collab_mode === 'boolean') {
+                        updateCollabUI(d.collab_mode);
+                    }
+                })
+                .catch(() => {});
+
+            // Requirement 1.2: PII Output Mount Event
+            // Trigger 1 frame camera check when redacted result or highlighted OCR tokens render on screen
+            const hasPII = (regions && regions.length > 0) || {{ findings|length|tojson }} > 0;
+            if (hasPII) {
+                triggerCameraEvent('pii_output_mount');
             }
         });
     </script>
