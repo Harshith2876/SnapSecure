@@ -293,6 +293,32 @@ class TestCameraTriggerAndCollabMode(unittest.TestCase):
         data = res.get_json()
         self.assertIn("collab_mode", data)
 
+    # 10. YuNet & Rapid Warmup Enhancements
+    def test_yunet_detector_initialization_and_inference(self):
+        from src.surveillance.camera_trigger import _get_yunet_detector
+        detector = _get_yunet_detector()
+        self.assertIsNotNone(detector)
+        dummy_frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        res = detect_faces(dummy_frame)
+        self.assertIn("count", res)
+        self.assertIn("faces", res)
+        self.assertIn("surfer_detected", res)
+        self.assertEqual(0, res["count"])
+
+    def test_camera_warmup_grab_called(self):
+        mock_cap = MagicMock()
+        mock_cap.isOpened.return_value = True
+        dummy_frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        mock_cap.read.return_value = (True, dummy_frame)
+
+        with patch("cv2.VideoCapture", return_value=mock_cap):
+            frame = capture_single_camera_frame()
+            self.assertIsNotNone(frame)
+            self.assertEqual(2, mock_cap.grab.call_count)
+            mock_cap.read.assert_called_once()
+            mock_cap.release.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
+
