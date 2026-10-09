@@ -307,14 +307,69 @@ class TestClipboardGuardPipelines:
         assert self.guard.process_image(img) is False
 
     def test_honeypot_canary_force_arm_and_disarm(self):
-        self.guard.force_arm_canary()
-        assert self.guard.canary_active is True
-        assert get_clipboard_text() == CANARY_KEY
-        assert "Honeypot Armed (Idle)" in self.statuses
+        # Mock the clipboard layer so this verifies the integration (unique token
+        # + trap registration + decoy planting) deterministically, instead of
+        # depending on a live OS clipboard.
+        from unittest.mock import patch
+        from core.canary_trap import default_registry
 
-        self.guard.disarm_canary()
+        clip = {"text": None}
+        with patch("core.clipboard.set_clipboard_text",
+                   side_effect=lambda t, *a, **k: (clip.__setitem__("text", t), True)[1]), \
+                patch("core.clipboard.get_clipboard_text", side_effect=lambda *a, **k: clip["text"]), \
+                patch("core.clipboard.clear_clipboard",
+                      side_effect=lambda *a, **k: (clip.__setitem__("text", None), True)[1]):
+            self.guard.force_arm_canary()
+            assert self.guard.canary_active is True
+            token = self.guard.current_canary_token
+            assert token is not None
+            # A unique canary is planted (not a static token) and registered with the trap.
+            assert default_registry.is_registered(token)
+            assert clip["text"] and token in clip["text"]     # decoy planted, carries the token
+            assert "Honeypot Armed (Idle)" in self.statuses
+
+            self.guard.disarm_canary()
+            assert self.guard.canary_active is False
+            assert self.guard.current_canary_token is None
+            assert clip["text"] in (None, "")                 # our own decoy was wiped
+            assert "Guarding" in self.statuses
+
+    def test_idle_auto_arm_skips_when_a_canary_is_already_on_clipboard(self):
+        # An on-demand plant already put a registered canary on the clipboard;
+        # the idle engine must NOT overwrite it (that bug wiped the demo bait).
+        from unittest.mock import patch
+        from core import canary_trap
+
+        tok = canary_trap.generate_canary_token()
+        canary_trap.default_registry.register(tok, "alice")
+        decoy = canary_trap.build_decoy_secret(tok)
+        deployed = []
+        with patch("core.clipboard.get_clipboard_text", return_value=decoy), \
+                patch.object(self.guard, "_deploy_canary", side_effect=lambda: deployed.append(1)):
+            self.guard._maybe_auto_arm()
+        assert deployed == [], "idle engine overwrote an existing canary"
+
+    def test_idle_auto_arm_deploys_when_no_canary_present(self):
+        from unittest.mock import patch
+
+        deployed = []
+        with patch("core.clipboard.get_clipboard_text", return_value="just some notes"), \
+                patch.object(self.guard, "_deploy_canary", side_effect=lambda: deployed.append(1)):
+            self.guard._maybe_auto_arm()
+        assert deployed == [1]
+
+    def test_retract_leaves_foreign_clipboard_untouched(self):
+        # If the clipboard no longer holds our own decoy, retract must not wipe it.
+        from unittest.mock import patch
+
+        self.guard._canary_active = True
+        self.guard._canary_payload = "sk-ant-live-CNRY-" + "a" * 32 + "-deadbeef12ab"
+        cleared = []
+        with patch("core.clipboard.get_clipboard_text", return_value="user copied something else"), \
+                patch("core.clipboard.clear_clipboard", side_effect=lambda *a, **k: cleared.append(1)):
+            self.guard._retract_canary()
+        assert cleared == [], "retract wiped foreign clipboard content"
         assert self.guard.canary_active is False
-        assert get_clipboard_text() == "" or get_clipboard_text() is None
         assert "Guarding" in self.statuses
 
     def test_secure_paste_empty_buffer_returns_false_and_toasts(self):

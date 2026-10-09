@@ -42,7 +42,20 @@ from typing import Callable, Deque, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from PIL import Image, ImageGrab
 
+from core.canary_trap import (
+    build_decoy_secret, default_registry, generate_canary_token, is_known_canary_text,
+)
+
 logger = logging.getLogger("SnapSecure.ClipboardGuard")
+
+
+def _canary_user_id() -> str:
+    """Best-effort local user label for tagging planted canaries."""
+    import getpass
+    try:
+        return getpass.getuser() or "workstation"
+    except Exception:
+        return "workstation"
 
 # ---------------------------------------------------------------------------
 # Platform & Native Win32 Setup
@@ -306,8 +319,11 @@ def classify_clipboard_text(text: str) -> Optional[ClassificationResult]:
         return None
 
     trimmed = text.strip()
-    # Ignore our internal placeholders & active canary payloads
+    # Ignore our internal placeholders & our own planted canary payloads. The
+    # canary must pass through untouched, or a scraper could never grab the bait.
     if trimmed == PROTECTED_KEY_PLACEHOLDER or trimmed == CANARY_KEY:
+        return None
+    if is_known_canary_text(trimmed):
         return None
 
     # 1. Category A Check (Highest Priority Isolation)
@@ -775,6 +791,8 @@ class ClipboardGuard:
 
         self._active_purge_timer: Optional[threading.Timer] = None
         self._canary_active: bool = False
+        self._canary_token: Optional[str] = None      # current planted canary id
+        self._canary_payload: Optional[str] = None    # current decoy on the clipboard
         self._running: bool = False
 
         # Image deduplication cache
@@ -1026,29 +1044,83 @@ class ClipboardGuard:
     # -----------------------------------------------------------------------
     # Idle Honeypot Canary Engine
     # -----------------------------------------------------------------------
+    def _deploy_canary(self) -> None:
+        """(lock held) Mint a unique canary, register it with the trap, plant the decoy.
+
+        The clipboard gets a believable decoy API key carrying the canary id;
+        the trap registry remembers the token so a scraper that later submits it
+        trips the trap. Registration failures never block planting.
+        """
+        token = generate_canary_token()
+        payload = build_decoy_secret(token)
+        try:
+            default_registry.register(token, _canary_user_id())
+        except Exception:
+            logger.exception("Canary registration with the trap failed")
+        self._canary_token = token
+        self._canary_payload = payload
+        self._suppress_text_write(payload)
+        set_clipboard_text(payload)
+        self._canary_active = True
+        self.on_status_change("Honeypot Armed (Idle)")
+
+    def _retract_canary(self) -> None:
+        """(lock held) Wipe the planted canary from the clipboard, if it is still ours.
+
+        The token stays registered in the trap so a late exfiltration of it still
+        trips; only the clipboard copy is cleared. If something else replaced our
+        decoy in the meantime (e.g. an on-demand plant, or the user copied
+        something), we leave the clipboard alone rather than wiping their data.
+        """
+        try:
+            still_ours = bool(self._canary_payload) and get_clipboard_text() == self._canary_payload
+        except Exception:
+            still_ours = True        # best effort: if we cannot read, wipe our own
+        if still_ours:
+            self._suppress_text_write("")
+            clear_clipboard()
+        self._canary_active = False
+        self._canary_token = None
+        self._canary_payload = None
+        self.on_status_change("Guarding")
+
     def force_arm_canary(self) -> None:
         """Manually arm the idle honeypot canary (for demo/testing)."""
         with self._lock:
             self._cancel_purge_timer()
-            self._suppress_text_write(CANARY_KEY)
-            set_clipboard_text(CANARY_KEY)
-            self._canary_active = True
-            self.on_status_change("Honeypot Armed (Idle)")
+            self._deploy_canary()
 
     def disarm_canary(self) -> None:
         """Disarm canary and wipe clipboard upon user return."""
         with self._lock:
             if self._canary_active:
-                self._suppress_text_write("")
-                clear_clipboard()
-                self._canary_active = False
-                self.on_status_change("Guarding")
+                self._retract_canary()
 
     @property
     def canary_active(self) -> bool:
         """Return True if the honeypot canary is currently active."""
         with self._lock:
             return self._canary_active
+
+    @property
+    def current_canary_token(self) -> Optional[str]:
+        """The canary token currently planted on the clipboard, if any."""
+        with self._lock:
+            return self._canary_token
+
+    def _maybe_auto_arm(self) -> None:
+        """(lock held) Auto-arm on idle, unless a canary is already on the clipboard.
+
+        An on-demand plant (demo tool, or any other caller) may have already put a
+        registered canary on the clipboard. Don't overwrite it - leave the bait
+        that is there so it can still be grabbed.
+        """
+        try:
+            present = is_known_canary_text(get_clipboard_text() or "")
+        except Exception:
+            present = False
+        if not present:
+            self._deploy_canary()
 
     def _run_idle_monitor(self) -> None:
         """Background thread monitoring user inactivity via Win32 GetLastInputInfo."""
@@ -1057,17 +1129,12 @@ class ClipboardGuard:
                 idle_sec = get_idle_duration_seconds()
                 with self._lock:
                     if idle_sec >= self.idle_threshold and not self._canary_active:
-                        # Workstation idle >= threshold: Deploy canary
-                        self._suppress_text_write(CANARY_KEY)
-                        set_clipboard_text(CANARY_KEY)
-                        self._canary_active = True
-                        self.on_status_change("Honeypot Armed (Idle)")
+                        # Workstation idle >= threshold: deploy a fresh canary
+                        # (unless one is already sitting on the clipboard).
+                        self._maybe_auto_arm()
                     elif idle_sec < self.idle_threshold and self._canary_active:
-                        # User returned: Wipe canary and resume Guarding
-                        self._suppress_text_write("")
-                        clear_clipboard()
-                        self._canary_active = False
-                        self.on_status_change("Guarding")
+                        # User returned: wipe canary and resume Guarding.
+                        self._retract_canary()
             except Exception as exc:
                 logger.debug("Idle monitor error: %s", exc)
             time.sleep(0.5)
@@ -1484,8 +1551,11 @@ if __name__ == "__main__":
     print("\n[BONUS] Idle Honeypot Canary Demonstration...")
     guard.force_arm_canary()
     assert guard.canary_active is True, "Canary should be active!"
-    assert get_clipboard_text() == CANARY_KEY, "OS clipboard should hold canary token!"
-    print(f"   -> Canary armed: Clipboard holds '{get_clipboard_text()}'")
+    token = guard.current_canary_token
+    clip = get_clipboard_text()
+    assert token and clip and token in clip, "OS clipboard should hold the planted decoy!"
+    assert default_registry.is_registered(token), "Canary should be registered with the trap!"
+    print(f"   -> Canary armed: clipboard holds a decoy carrying {token}")
 
     guard.disarm_canary()
     assert guard.canary_active is False, "Canary should be inactive!"

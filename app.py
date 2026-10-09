@@ -42,6 +42,7 @@ from modules.live_privacy import (
 )
 from modules.preprocessor import decode_image, preprocess_image
 from modules.riskScore import calculate_risk
+from core.canary_trap import default_registry as _canary_registry
 
 
 app = Flask(__name__)
@@ -1060,6 +1061,52 @@ def api_incident_log():
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
 
+
+# --- Canary clipboard trap (honeytoken exfiltration detection) -----------------------
+# The clipboard honeypot engine (core/clipboard.py) plants unique canaries and
+# registers them in the same in-process registry these routes read. A scraper
+# that harvests a planted canary and submits it here trips the trap.
+
+_TRAP_LOOPBACK = {"127.0.0.1", "::1"}
+
+
+def _trap_payload():
+    return request.get_json(silent=True) or request.form.to_dict() or {}
+
+
+@app.route("/internal/trap/register", methods=["POST"])
+def trap_register():
+    if (request.remote_addr or "") not in _TRAP_LOOPBACK:
+        abort(403)
+    data = _trap_payload()
+    token = (data.get("token") or "").strip()
+    user_id = (data.get("user_id") or "").strip()
+    if not token or not user_id:
+        return _no_store(jsonify({"ok": False, "error": "token and user_id are required"})), 400
+    _canary_registry.register(token, user_id)
+    return _no_store(jsonify({"ok": True})), 200
+
+
+@app.route("/internal/trap/submit", methods=["POST"])
+def trap_submit():
+    # Not loopback-restricted: the point is to catch exfiltration wherever it
+    # lands. The app binds to 127.0.0.1, so in practice it is local anyway.
+    data = _trap_payload()
+    token = (data.get("token") or "").strip()
+    incident = _canary_registry.submit(
+        token, source_ip=request.remote_addr or "",
+        user_agent=request.headers.get("User-Agent", ""),
+    )
+    if incident is None:
+        abort(404)                 # unknown token: look like nothing is here
+    return _no_store(jsonify({"status": "ok"})), 200     # bland 200 for the scraper
+
+
+@app.route("/internal/trap/incidents")
+def trap_incidents():
+    if (request.remote_addr or "") not in _TRAP_LOOPBACK:
+        abort(403)
+    return _no_store(jsonify({"incidents": _canary_registry.incidents()}))
 
 
 if __name__ == "__main__":

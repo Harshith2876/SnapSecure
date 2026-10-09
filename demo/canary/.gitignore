@@ -1,0 +1,3 @@
+# Runtime artifacts created by the guard (ephemeral; not source)
+canary_alerts.log
+canary_registry.json

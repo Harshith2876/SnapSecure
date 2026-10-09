@@ -13,3 +13,5 @@ regex>=2024.5.15
 mss>=10.2.0
 # Invisible Protection
 cryptography>=42.0.0   # AES-256-GCM + scrypt for the encrypted recovery manifest
+# Canary clipboard-trap demo (demo/canary/)
+pyperclip>=1.8.0       # cross-platform clipboard access for the standalone canary guard
