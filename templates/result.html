@@ -579,6 +579,53 @@
             flex: 1 1 220px;
         }
 
+        .protect-result {
+            margin-top: 16px;
+            padding: 16px;
+            border-radius: 16px;
+            background: rgba(105, 240, 199, 0.06);
+            border: 1px solid rgba(105, 240, 199, 0.22);
+        }
+
+        .protect-result .protect-note {
+            margin: 0 0 12px;
+            color: var(--muted);
+            line-height: 1.6;
+            font-size: 0.92rem;
+        }
+
+        .protect-result .protect-note a { color: var(--accent); }
+
+        .protect-err {
+            color: #ffb3c6;
+            background: rgba(255, 94, 135, 0.12);
+            border: 1px solid rgba(255, 94, 135, 0.28);
+            border-radius: 12px;
+            padding: 11px 13px;
+            font-size: 0.92rem;
+        }
+
+        .passkey {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 11px 13px;
+            border-radius: 12px;
+            background: #0b1018;
+            border: 1px solid rgba(105, 240, 199, 0.35);
+        }
+
+        .passkey code {
+            font-family: Consolas, "Courier New", monospace;
+            font-size: 1.1rem;
+            letter-spacing: 0.06em;
+            color: var(--text);
+            word-break: break-all;
+        }
+
+        #protectNoiseBtn[disabled] { opacity: 0.55; cursor: default; }
+
         .empty {
             padding: 18px;
             border-radius: 18px;
@@ -785,12 +832,33 @@
                         <input type="hidden" name="scan_id" value="{{ scan_id }}">
                         <button class="btn-secondary" type="submit">Download Redacted Output</button>
                     </form>
+                    {% if findings %}
+                    <div style="flex: 1 1 220px;">
+                        <button type="button" id="protectNoiseBtn" class="btn-primary">Add Noise &amp; Download</button>
+                    </div>
+                    {% endif %}
                     {% if not embed %}
                     <form action="/" method="GET">
                         <button class="btn-secondary" type="submit">Start A New Scan</button>
                     </form>
                     {% endif %}
                 </div>
+
+                {% if findings %}
+                <div id="protectResult" class="protect-result" hidden>
+                    <div id="protectError" class="protect-err" hidden></div>
+                    <div id="protectReady" hidden>
+                        <p class="protect-note">Done. The sensitive areas are now covered in noise and the image has
+                            downloaded. Keep this recovery key safe — it is shown only once, and it is the only way to
+                            restore the original on the <a href="/protect" target="_blank" rel="noopener">Restore page</a>.</p>
+                        <div class="passkey">
+                            <code id="passkeyText">-</code>
+                            <button type="button" id="copyPasskey" class="btn-secondary btn-compact" style="width:auto;">Copy</button>
+                        </div>
+                        <a id="downloadProtectedAgain" class="back-link" href="#" style="display:inline-block; margin-top:10px;">Download the protected image again</a>
+                    </div>
+                </div>
+                {% endif %}
             </section>
         </section>
     </main>
@@ -1061,6 +1129,62 @@
                     }
                 })
                 .catch(() => {});
+
+            // --- Invisible Protection: one-click add noise + download ---
+            // Runs ONLY when the user clicks this button; nothing here fires on load.
+            const protectBtn = document.getElementById('protectNoiseBtn');
+            if (protectBtn) {
+                const scanId = {{ scan_id|tojson }};
+                const resultBox = document.getElementById('protectResult');
+                const errBox = document.getElementById('protectError');
+                const readyBox = document.getElementById('protectReady');
+                const passkeyText = document.getElementById('passkeyText');
+                const copyBtn = document.getElementById('copyPasskey');
+                const downloadAgain = document.getElementById('downloadProtectedAgain');
+
+                const startDownload = (url) => {
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'snapsecure-protected.png';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                };
+
+                protectBtn.addEventListener('click', async () => {
+                    const label = protectBtn.textContent;
+                    protectBtn.disabled = true;
+                    protectBtn.textContent = 'Adding noise…';
+                    if (resultBox) resultBox.hidden = false;
+                    if (errBox) errBox.hidden = true;
+                    if (readyBox) readyBox.hidden = true;
+                    try {
+                        const res = await fetch('/scan/' + scanId + '/protect', { method: 'POST' });
+                        const data = await res.json();
+                        if (!data.ok) throw new Error(data.error || 'Protection failed for this image.');
+                        const url = '/protect/image/' + data.job_id + '/protected?download=1';
+                        if (passkeyText) passkeyText.textContent = data.passphrase || 'the key you entered';
+                        if (downloadAgain) downloadAgain.href = url;
+                        if (readyBox) readyBox.hidden = false;
+                        startDownload(url);
+                    } catch (err) {
+                        if (errBox) { errBox.hidden = false; errBox.textContent = err.message; }
+                    } finally {
+                        protectBtn.disabled = false;
+                        protectBtn.textContent = label;
+                    }
+                });
+
+                if (copyBtn && passkeyText) {
+                    copyBtn.addEventListener('click', () => {
+                        if (!navigator.clipboard) return;
+                        navigator.clipboard.writeText(passkeyText.textContent || '').then(() => {
+                            copyBtn.textContent = 'Copied';
+                            setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+                        }).catch(() => {});
+                    });
+                }
+            }
 
             // Requirement 1.2: PII Output Mount Event
             // Trigger 1 frame camera check when redacted result or highlighted OCR tokens render on screen

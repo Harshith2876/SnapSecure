@@ -11,3 +11,5 @@ requests>=2.31.0
 gliner>=0.2.0
 regex>=2024.5.15
 mss>=10.2.0
+# Invisible Protection
+cryptography>=42.0.0   # AES-256-GCM + scrypt for the encrypted recovery manifest

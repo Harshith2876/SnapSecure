@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SnapSecure - Restore Protected Image</title>
+    <style>
+        :root {
+            --panel: rgba(11, 15, 23, 0.9);
+            --border: rgba(117, 138, 175, 0.18);
+            --text: #eef4ff;
+            --muted: #92a2c1;
+            --accent: #69f0c7;
+            --red: #ff5e87;
+            --amber: #ffcf68;
+            --shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; min-height: 100vh; color: var(--text);
+            font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+            background:
+                radial-gradient(circle at top left, rgba(116, 180, 255, 0.16), transparent 24%),
+                radial-gradient(circle at top right, rgba(105, 240, 199, 0.11), transparent 22%),
+                linear-gradient(180deg, #04060a 0%, #05070c 44%, #03050a 100%);
+        }
+        .page { width: min(680px, calc(100% - 28px)); margin: 0 auto; padding: 24px 0 48px; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+        .brand { display: flex; align-items: center; gap: 14px; }
+        .brand-mark { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 16px rgba(105, 240, 199, 0.9); }
+        .brand h1 { margin: 0; font-size: clamp(1.5rem, 2.4vw, 2rem); letter-spacing: -0.03em; }
+        .back-link { color: var(--muted); text-decoration: none; font-weight: 600; }
+        .back-link:hover { color: var(--text); }
+        .panel { border: 1px solid var(--border); border-radius: 22px; background: var(--panel); box-shadow: var(--shadow); padding: 22px; }
+        h2 { margin: 0 0 10px; font-size: 1.15rem; letter-spacing: -0.02em; }
+        p.lead { color: var(--muted); line-height: 1.6; margin: 0 0 16px; }
+        fieldset { border: 1px solid var(--border); border-radius: 14px; margin: 0 0 14px; padding: 12px 14px; }
+        legend { color: var(--muted); font-size: .78rem; letter-spacing: .1em; text-transform: uppercase; padding: 0 6px; }
+        input[type="password"] {
+            width: 100%; padding: 10px 12px; border-radius: 12px; color: var(--text);
+            background: #111722; border: 1px solid var(--border); font: inherit;
+        }
+        small.hint { display: block; color: var(--muted); margin-top: 6px; line-height: 1.45; }
+        .drop { display: block; border: 1px dashed rgba(107, 168, 255, 0.35); border-radius: 16px; padding: 16px; cursor: pointer; }
+        .drop.dragging { border-style: solid; border-color: var(--accent); background: rgba(105, 240, 199, 0.08); }
+        .drop strong { display: block; margin-bottom: 6px; }
+        .drop input { color: var(--muted); max-width: 100%; }
+        button, a.btn { cursor: pointer; border: 0; border-radius: 14px; padding: 12px 16px; font: inherit; font-weight: 700;
+            text-decoration: none; display: inline-block; text-align: center; }
+        .btn-main { color: #05120f; background: linear-gradient(135deg, var(--accent), #aef7e3); width: 100%; }
+        button:disabled { opacity: .4; cursor: default; }
+        .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+        .row > * { flex: 1 1 160px; }
+        .notice { border-radius: 12px; padding: 11px 13px; margin: 12px 0; font-size: .9rem; line-height: 1.5; }
+        .notice.ok { background: rgba(105, 240, 199, 0.08); border: 1px solid rgba(105, 240, 199, 0.3); color: var(--accent); }
+        .notice.err { background: rgba(255, 94, 135, 0.08); border: 1px solid rgba(255, 94, 135, 0.3); color: var(--red); }
+        .stat-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); color: var(--muted); font-size: .92rem; }
+        .stat-row strong { color: var(--text); text-align: right; }
+        .progress { color: var(--muted); margin-top: 12px; min-height: 1.4em; }
+        .compare { margin-top: 16px; border: 1px solid var(--border); border-radius: 16px; padding: 12px; background: rgba(6, 9, 15, .96); }
+        .compare-stage { position: relative; line-height: 0; user-select: none; }
+        .compare-stage img { width: 100%; height: auto; max-height: 70vh; object-fit: contain; display: block; border-radius: 10px; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+<main class="page">
+    <div class="topbar">
+        <div class="brand"><span class="brand-mark"></span><h1>Restore Protected Image</h1></div>
+        <a class="back-link" href="/">Back to scanner</a>
+    </div>
+
+    <section class="panel">
+        <h2>Restore a protected image</h2>
+        <p class="lead">Received a SnapSecure-protected PNG? Open it here with the recovery key the sender gave you.
+            SnapSecure removes the noise and puts the original values back. It only works on the original protected
+            PNG: screenshots of it, JPEG copies or resized/recompressed versions lose the hidden recovery data.</p>
+        <form id="restoreForm">
+            <label class="drop" id="restoreDrop">
+                <strong>Protected PNG</strong>
+                <input type="file" name="protected" id="restoreFile" accept="image/png,image/*" required>
+                <small class="hint">or drag it here</small>
+            </label>
+            <fieldset style="margin-top:14px;">
+                <legend>Recovery key</legend>
+                <input type="password" name="passphrase" id="restorePass" autocomplete="off" required>
+                <small class="hint">The key shown on the results page when the noise was added (at least 5 characters).</small>
+            </fieldset>
+            <button class="btn-main" type="submit" id="restoreBtn">Restore Protected Image</button>
+        </form>
+        <div id="restoreMsg"></div>
+        <div id="restoreResult" class="hidden">
+            <div class="stat-row"><span>Regions restored</span><strong id="rRegions">-</strong></div>
+            <div class="stat-row"><span>Types</span><strong id="rTypes">-</strong></div>
+            <div class="stat-row"><span>Authenticated</span><strong>Yes: key and image integrity verified</strong></div>
+            <div class="compare"><div class="compare-stage"><img id="imgRestored" alt="Restored screenshot"></div></div>
+            <div class="row"><a class="btn btn-main" id="downloadRestored" href="#">Save Restored Image</a></div>
+        </div>
+    </section>
+</main>
+<script>
+(() => {
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+
+    const zone = $('restoreDrop'), input = $('restoreFile');
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('dragging'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('dragging'));
+    zone.addEventListener('drop', (e) => {
+        e.preventDefault(); zone.classList.remove('dragging');
+        const file = Array.from(e.dataTransfer.files).find((f) => f.type.startsWith('image/'));
+        if (!file) return;
+        const dt = new DataTransfer(); dt.items.add(file); input.files = dt.files;
+    });
+    // Keep the browser from opening images dropped outside the box.
+    document.addEventListener('dragover', (e) => e.preventDefault());
+    document.addEventListener('drop', (e) => e.preventDefault());
+
+    $('restoreForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        $('restoreBtn').disabled = true;
+        $('restoreMsg').innerHTML = '<div class="progress">Checking and decrypting...</div>';
+        $('restoreResult').classList.add('hidden');
+        try {
+            const res = await fetch('/protect/restore', { method: 'POST', body: new FormData($('restoreForm')) });
+            const data = await res.json();
+            if (!data.ok) throw new Error(data.error || 'Could not restore this image.');
+            $('restoreMsg').innerHTML = '<div class="notice ok">Restored. The protection data was authentic and the image was unmodified.</div>';
+            $('rRegions').textContent = data.regions_restored;
+            $('rTypes').textContent = (data.types || []).join(', ') || '-';
+            $('imgRestored').src = `/protect/restored/${data.token}?t=${Date.now()}`;
+            $('downloadRestored').href = `/protect/restored/${data.token}?download=1`;
+            $('restoreResult').classList.remove('hidden');
+        } catch (err) {
+            $('restoreMsg').innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+        } finally {
+            $('restoreBtn').disabled = false;
+            $('restorePass').value = '';
+        }
+    });
+})();
+</script>
+</body>
+</html>

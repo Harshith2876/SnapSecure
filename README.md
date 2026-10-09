@@ -121,42 +121,63 @@ before starting the app, then compare with `python scripts\benchmark_batch.py 5`
 
 ## Live Privacy Mode (protected screen sharing)
 
-Open **Live Privacy Mode** from the homepage (or go to `/live`). SnapSecure
-captures your screen, hides sensitive regions, and publishes the masked video to
-a **virtual camera**. Your monitor keeps showing the original; anyone who selects
-the SnapSecure virtual camera in Google Meet / Zoom / Teams sees the masked
-version. The real screen is never modified and nothing is written to disk or sent
-off the machine.
+Open **Live Privacy Mode** from the homepage (or go to `/live`) and click
+**Start**. SnapSecure captures your screen, masks sensitive values (solid black
+by default; blur and pixelate are also available) and serves the masked copy as
+a browser tab called **SnapSecure Protected View**. In Google Meet choose
+**Present now -> Chrome Tab -> SnapSecure Protected View**. Viewers see the
+masked copy; your own screen is never changed. No driver, second monitor or
+webcam is needed, and nothing is written to disk.
 
-Why a virtual camera and not an on-screen overlay: Windows composites one image
-that both your monitor and every screen-capture API read, so an overlay that
-hides data from viewers also hides it from you, and `SetWindowDisplayAffinity`
-only works on windows your own process created (it is denied on Chrome or the
-desktop). A separate video source is the only way to show you the original while
-viewers get the masked frames.
+* **Hide the whole screen** with the button on the Live page or the global
+  hotkey **Ctrl+Alt+B**. Viewers see a black screen while sensitive-data
+  detection keeps running underneath, so when you show the screen again the
+  sensitive values are already masked.
+* Mask style and categories can be changed while live.
+* Optional: "blur changed areas until they are checked" is the safest mode
+  (nothing new is shown before it has been checked) but blurrier.
+* Keep the Protected View tab out of sight on the screen you share, otherwise it
+  films itself and never goes idle.
 
-One-time setup on the PC:
+## Invisible Protection (noisy screenshots you can restore)
 
-```bat
-.venv\Scripts\activate
-pip install mss pyvirtualcam
-```
+**Protect:** scan a screenshot as usual, then on the results page click **Add
+Noise & Download**. SnapSecure reuses the sensitive values it already found
+(every occurrence, including repeats) and overwrites only those areas with
+strong, low-contrast noise, then downloads the protected PNG. It runs in a
+fraction of a second: no second scan, and no OCR engine is loaded. A recovery
+key is generated and shown once on the page — save it, it is the only way back.
 
-Install OBS Studio and click **Start Virtual Camera** once (then close OBS) so
-the virtual-camera device is registered on Windows. After that, start SnapSecure,
-open Live Privacy Mode, choose the categories to protect and a masking style
-(blur / solid / pixelate), and click **Start**. In your meeting app, pick the
-virtual camera shown on the status panel as your camera source.
+**Restore:** open **Invisible Protection** from the homepage (or go to
+`/protect`), upload the protected PNG, enter the recovery key and click
+**Restore Protected Image**. SnapSecure removes the noise and puts the original
+values back.
 
-Performance: the outgoing video runs at the target frame rate while OCR and
-detection run on a background thread and refresh the masked regions a few times a
-second; unchanged screens skip OCR entirely. Fast-moving content can briefly lag
-the mask by one detection cycle, so treat it as a strong aid, not a guarantee for
-rapidly scrolling secrets.
+How it works:
 
-Not included (emergency blackout): a full-screen panic shield that blacks out the
-screen for both you and viewers is a different, symmetric tool; it is documented
-as an option but not wired in, because it hides the screen from you as well.
+* The original pixels of each protected region are encrypted with **AES-256-GCM**
+  using a key derived from the recovery key with **scrypt** (fresh random salt
+  and nonce per image). The encrypted data also authenticates a fingerprint of
+  the protected image, so a modified image is refused.
+* The encrypted data is hidden in the lowest bit of pixels spread over the image
+  (each changed value moves by 1) and copied into a PNG text chunk. Hiding is not
+  the security: without the key the data is unreadable.
+* The recovery key is generated for you (about 100 bits). The minimum length for
+  a key you type on the Restore page is 5 characters. It is never stored or
+  logged, and nothing in the image or the app can decrypt the data without it.
+
+Only the original PNG works for restoring. JPEG copies, screenshots of the
+image, resizing or chat-app recompression destroy the hidden data (restoring
+then fails safely with a clear message). Pixels outside the protected boxes are
+left unchanged apart from the hidden recovery data (+-1).
+
+On blocking machine readers: the noise is tuned aggressively to defeat OCR and
+vision models while a person who knows the format can still make the characters
+out. These two abilities overlap a lot, so this is a genuine trade-off — a
+top-tier vision model may still read a value that a human can, and pushing the
+noise harder also makes it harder for people. The strength is three constants in
+`modules/region_noise.py`. For data that must never be read by anyone, use a
+solid mask (redact) instead.
 
 ## Add a custom sensitive-data type
 

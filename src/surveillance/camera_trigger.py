@@ -65,6 +65,9 @@ def _get_face_cascade():
     """Lazily load OpenCV frontal face Haar Cascade on local CPU."""
     global _face_cascade
     if _face_cascade is None:
+        # OpenCV 5 dropped CascadeClassifier (and cv2.data); YuNet is used there.
+        if not hasattr(cv2, "CascadeClassifier") or not hasattr(cv2, "data"):
+            return None
         cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
         _face_cascade = cv2.CascadeClassifier(cascade_path)
     return _face_cascade
@@ -257,7 +260,7 @@ def detect_faces(frame: np.ndarray) -> Dict:
 
     # Fallback / Mock Path: Haar Cascade with CLAHE contrast enhancement
     try:
-        if cascade.empty():
+        if cascade is None or cascade.empty():
             return {
                 "count": 0,
                 "faces": [],
@@ -286,7 +289,7 @@ def detect_faces(frame: np.ndarray) -> Dict:
             scaleFactor=1.1,
             minNeighbors=4,
             minSize=(30, 30),
-            flags=cv2.CASCADE_SCALE_IMAGE,
+            flags=getattr(cv2, "CASCADE_SCALE_IMAGE", 2),   # constant removed in OpenCV 5
         )
 
         detected = []

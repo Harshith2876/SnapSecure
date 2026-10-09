@@ -626,6 +626,112 @@ def _rule_form_values():
     }
 
 
+# --- Invisible Protection -----------------------------------------------------------
+# Encryption (adding noise + sealing recovery data) happens on the results page
+# via /scan/<id>/protect. This page is the separate recovery (restore) side.
+
+@app.route("/protect")
+def protect_home():
+    return _no_store(make_response(render_template("protect.html", max_mb=MAX_UPLOAD_FILE_BYTES // (1024 * 1024))))
+
+
+def _uploaded_bytes(field):
+    uploaded = request.files.get(field)
+    if not uploaded or not uploaded.filename:
+        return None, "Choose an image first."
+    data = uploaded.read(MAX_UPLOAD_FILE_BYTES + 1)
+    if not data:
+        return None, "The uploaded file is empty."
+    if len(data) > MAX_UPLOAD_FILE_BYTES:
+        return None, "The image exceeds the file size limit."
+    return data, None
+
+
+@app.route("/scan/<scan_id>/protect", methods=["POST"])
+def scan_protect(scan_id):
+    """Add invisible noise to the sensitive regions already found for this scan.
+
+    Runs only on this explicit request. It reuses the scan's pixels and its
+    existing findings, so there is no second detection pass and no OCR engine
+    is loaded; the original pixels are sealed for passphrase recovery.
+    """
+    from modules import invisible_protection as ip
+    from modules.stego_manifest import ManifestError, generate_passphrase
+    scan = _get_scan(scan_id)
+    if not scan or scan.get("image") is None:
+        return _no_store(jsonify({"ok": False, "error": "This private scan has expired. Please upload the screenshot again."})), 410
+    if not scan.get("findings"):
+        return _no_store(jsonify({"ok": False, "error": "No sensitive information was detected, so there is nothing to protect."})), 400
+    passphrase = (request.form.get("passphrase") or "").strip()
+    generated = not passphrase
+    if generated:
+        passphrase = generate_passphrase()
+    # The scan image is BGR (OpenCV); the protector works in RGB.
+    rgb = np.ascontiguousarray(scan["image"][:, :, ::-1])
+    try:
+        job_id, _result = ip.run_protect(
+            rgb, passphrase,
+            extracted=scan.get("extracted"), findings=scan.get("findings"),
+        )
+    except ManifestError as exc:
+        return _no_store(jsonify({"ok": False, "error": str(exc)})), 400
+    except Exception as exc:          # never echo internals (could contain OCR text)
+        print(f"[InvisibleProtection] protect failed: {type(exc).__name__}")
+        return _no_store(jsonify({"ok": False, "error": "Protection failed for this image."})), 500
+    job = ip.get_job(job_id)
+    # The generated passphrase is returned exactly once, to this uploader only.
+    return _no_store(jsonify({
+        "ok": True, "job_id": job_id,
+        "passphrase": passphrase if generated else None,
+        **ip.public_status(job),
+    }))
+
+
+@app.route("/protect/image/<job_id>/<kind>")
+def protect_image_file(job_id, kind):
+    from modules import invisible_protection as ip
+    job = ip.get_job(job_id)
+    if kind not in ("original", "protected") or not job or not job.get("result"):
+        abort(404)
+    png = job["result"].get(f"{kind}_png")
+    if not png:
+        abort(404)
+    download = request.args.get("download") == "1"
+    response = send_file(BytesIO(png), mimetype="image/png", as_attachment=download,
+                         download_name=f"snapsecure-{kind}.png")
+    return _no_store(response)
+
+
+@app.route("/protect/restore", methods=["POST"])
+def protect_restore():
+    from modules import invisible_protection as ip
+    from modules.stego_manifest import ManifestError
+    data, error = _uploaded_bytes("protected")
+    if error:
+        return _no_store(jsonify({"ok": False, "error": error})), 400
+    try:
+        result = ip.restore_image(data, request.form.get("passphrase") or "")
+    except ManifestError as exc:
+        return _no_store(jsonify({"ok": False, "error": str(exc)})), 422
+    except Exception as exc:
+        print(f"[InvisibleProtection] restore failed: {type(exc).__name__}")
+        return _no_store(jsonify({"ok": False, "error": "This image could not be restored."})), 422
+    token = ip.store_restored(result)
+    info = {k: v for k, v in result.items() if k != "restored_png"}
+    return _no_store(jsonify({"ok": True, "token": token, **info}))
+
+
+@app.route("/protect/restored/<token>")
+def protect_restored_file(token):
+    from modules import invisible_protection as ip
+    png = ip.get_restored(token)
+    if not png:
+        abort(404)
+    response = send_file(BytesIO(png), mimetype="image/png", as_attachment=request.args.get("download") == "1",
+                         download_name="snapsecure-restored.png")
+    return _no_store(response)
+
+
 @app.route("/live")
 def live_home():
     # No-store so the browser never shows a cached older version of this page.
