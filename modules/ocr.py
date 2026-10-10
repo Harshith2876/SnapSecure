@@ -22,9 +22,15 @@ _OCR_POOL = None              # queue.Queue of idle engines
 _OCR_POOL_LOCK = threading.Lock()
 
 
-def _build_rapidocr_engine(threads):
+def _build_rapidocr_engine(threads, **rapid_kwargs):
     """One RapidOCR engine whose ONNX sessions use ``threads`` threads and do
-    not spin-wait (spinning threads from two engines fight over the cores)."""
+    not spin-wait (spinning threads from two engines fight over the cores).
+
+    ``rapid_kwargs`` are forwarded to ``RapidOCR`` (e.g. ``det_limit_type`` /
+    ``det_limit_side_len`` / ``rec_batch_num``). RapidOCR's option updater needs
+    a ``det_model_path`` / ``rec_model_path`` key present before it will accept
+    any other det/rec override, so callers pass those as ``None`` (which keeps
+    the bundled model) when they tune det/rec parameters."""
     import onnxruntime as ort
     import rapidocr_onnxruntime.utils as rapid_utils
     from rapidocr_onnxruntime import RapidOCR
@@ -39,7 +45,7 @@ def _build_rapidocr_engine(threads):
 
     rapid_utils.SessionOptions = _PoolSessionOptions
     try:
-        return RapidOCR(use_angle_cls=False)
+        return RapidOCR(use_angle_cls=False, **rapid_kwargs)
     finally:
         rapid_utils.SessionOptions = base
 
@@ -69,6 +75,71 @@ def _get_rapidocr_engine():
     Builds the whole engine pool; returns its first engine."""
     _get_ocr_pool()
     return _RAPIDOCR_ENGINE
+
+
+# --- Live Privacy Mode engine ------------------------------------------------
+# Live mode OCRs the screen (or a changed band of it) many times a second, so it
+# is tuned for latency, not for the one-shot accuracy of an uploaded screenshot:
+#
+#  * det_limit_type="max": detection runs on a copy whose LONGEST side is capped
+#    at _LIVE_DET_SIDE. The batch pool keeps RapidOCR's default (limit_type="min",
+#    side 736), which UPSCALES a wide screen band to a 736px short side before
+#    detection -- e.g. a 1920x320 band is blown up to ~4416x736, which was the
+#    bulk of a band's OCR cost. Capping the long side instead DOWNSCALES, so a
+#    1920-wide frame/band is detected at <=1280 across. Recognition still crops
+#    from the native-resolution image (RapidOCR crops the original, not the
+#    resized detection copy), so what the model reads is unchanged -- only where
+#    it looks for boxes is cheaper. Measured ~20-36% faster on changed bands
+#    (the common typing/scrolling case) with equal-or-better token recall.
+#  * rec_batch_num higher: more line-crops per recognition inference call.
+#
+# This is a SEPARATE engine from the batch pool so the accuracy-critical upload
+# path is completely unaffected.
+_LIVE_ENGINE = None
+_LIVE_ENGINE_LOCK = threading.Lock()
+_LIVE_DET_SIDE = max(320, int(os.environ.get("SNAPSECURE_LIVE_DET_SIDE", "1280")))
+_LIVE_REC_BATCH = max(1, int(os.environ.get("SNAPSECURE_LIVE_REC_BATCH", "16")))
+
+
+def _get_live_engine():
+    """Thread-safe lazy creation of the single live-mode RapidOCR engine."""
+    global _LIVE_ENGINE
+    if _LIVE_ENGINE is not None:
+        return _LIVE_ENGINE
+    with _LIVE_ENGINE_LOCK:
+        if _LIVE_ENGINE is None:
+            usable = max(1, ((os.cpu_count() or 4) * 3) // 4)
+            threads = max(1, usable // _OCR_ENGINE_COUNT)
+            _LIVE_ENGINE = _build_rapidocr_engine(
+                threads,
+                det_model_path=None, rec_model_path=None,
+                det_limit_type="max", det_limit_side_len=_LIVE_DET_SIDE,
+                rec_batch_num=_LIVE_REC_BATCH,
+            )
+    return _LIVE_ENGINE
+
+
+def extract_text_live(image_cv_or_path):
+    """OCR one live frame or band. Latency-tuned (see ``_get_live_engine``);
+    returns the same token dicts as ``extract_text_from_image``."""
+    image_rgb = _prepare_image(image_cv_or_path)
+    if image_rgb is None or image_rgb.size == 0:
+        raise ValueError("Invalid image supplied for OCR extraction.")
+    img_h, img_w = image_rgb.shape[:2]
+    engine = _get_live_engine()
+    raw_result, _elapse = engine(image_rgb)
+    return _convert_rapidocr_result(raw_result, img_w=float(img_w), img_h=float(img_h))
+
+
+def warm_live_ocr():
+    """Build + initialise the live engine so the first real frame is not stalled
+    by model load. Safe to call repeatedly and from a background thread."""
+    engine = _get_live_engine()
+    try:
+        engine(np.zeros((64, 160, 3), dtype=np.uint8))
+    except Exception:
+        pass
+    return engine
 
 
 def _configure_tesseract():

@@ -49,7 +49,11 @@ from modules.layout_detector import detect_layout_sensitive_data, group_ocr_line
 from modules.masker import (
     _bbox_coords, _combine_bbox, _group_by_line, _normalize_value, match_findings_to_regions,
 )
-from modules.ocr import extract_text_from_image
+# Live mode uses the latency-tuned OCR engine (see modules.ocr.extract_text_live);
+# it is bound to this name so analyze()/analyze_bands() call sites and the tests
+# that patch ``live_privacy.extract_text_from_image`` both stay unchanged.
+from modules.ocr import extract_text_live as extract_text_from_image
+from modules.ocr import warm_live_ocr
 
 
 # --- Category model ----------------------------------------------------------
@@ -1540,6 +1544,9 @@ def start_live_session(data: Optional[dict] = None) -> dict:
             return {"ok": False, "error": str(exc), "setup": exc.setup}
 
         processor = LivePrivacyProcessor(_config_from_request(data))
+        # Build + initialise the OCR engine off the request thread so the first
+        # screen change is masked without a one-off model-load stall (~1-2 s).
+        threading.Thread(target=warm_live_ocr, name="LiveOCRWarmup", daemon=True).start()
         session = LiveSession(source, sink, processor, target_fps=int(data.get("fps", 20)))
         session.capture_display = {"index": capture_monitor,
                                    "width": source.width, "height": source.height}

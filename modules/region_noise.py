@@ -70,13 +70,21 @@ def merge_boxes(regions: List[Region], gap: int = 2) -> List[Region]:
 
 # --- the noise ----------------------------------------------------------------------
 
-# One fixed, deliberately strong profile (no user-facing options). Tuned by eye
-# to the point where OCR / vision models break down while a person who knows the
-# format can still make the characters out. The two abilities overlap a lot, so
-# this leans toward blocking machines; nudge these three numbers to trade off.
-_FLATTEN = 0.72          # pull each pixel this far toward the region's mean colour
-_SIGMA = 84.0            # std-dev of the additive random noise, in grey levels
-_CHECKER = 52.0          # amplitude of the high-frequency +/- checkerboard overlay
+# One fixed profile (no user-facing options), tuned so a person who knows the
+# format can still read the characters while OCR / vision tools cannot. The two
+# abilities overlap, so the three knobs are split by what each one costs:
+#   * CHECKER carries the anti-machine load -- a 1px alternating overlay wrecks
+#     the clean glyph edges recognisers rely on, yet the eye averages it out, so
+#     it is kept strong.
+#   * FLATTEN (contrast wash-out) and SIGMA (random speckle) are what a human
+#     fights hardest, so they are eased from the original 0.72 / 84 / 52: the
+#     glyph shape and contrast come back for the reader while the broken edges
+#     keep machines out. Push CHECKER down (or FLATTEN/SIGMA back up) only if a
+#     tool starts reading it; for data that must never be read by anyone, use a
+#     solid mask (redact) instead.
+_FLATTEN = 0.58          # pull each pixel this far toward the region's mean colour
+_SIGMA = 68.0            # std-dev of the additive random noise, in grey levels
+_CHECKER = 50.0          # amplitude of the high-frequency +/- checkerboard overlay
 
 
 def add_noise(bgr: np.ndarray, regions, seed=None) -> np.ndarray:
