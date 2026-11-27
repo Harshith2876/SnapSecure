@@ -30,8 +30,8 @@ SnapSecure solves this locally:
 - **Interactive Result Canvas:** Area-ordered `z-index` layering and `stopPropagation()` click isolation in [`templates/result.html`](templates/result.html) allow toggling nested findings independently, alongside live risk-score recalculation.
 - **Endpoint Counter-Surveillance:**
   - **Live Privacy Mode:** Captures screen regions, masks detected secrets in real time, and serves a masked stream for screen sharing.
-  - **Clipboard Guard & Canary Trap:** Detects copied secrets, auto-purges sensitive clipboard items, and plants localhost canary tokens to detect clipboard scrapers.
   - **Event-Driven Shoulder-Surfer Check:** Single-frame webcam check (`src/surveillance/camera_trigger.py`) with immediate hardware release, Collaboration Mode toggle, and cooldown-guarded OS hooks (`modules/os_surveillance.py`).
+  - **Clipboard Guard & Canary Trap:** Detects copied secrets, auto-purges sensitive clipboard items, and plants localhost canary tokens to detect clipboard scrapers.
   - **Invisible Protection:** AES-256-GCM encrypted recovery manifest embedded via steganography (`modules/invisible_protection.py`).
 
 ---
