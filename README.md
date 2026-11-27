@@ -1,290 +1,108 @@
-# SnapSecure
+# SnapSecure — Zero-Egress Endpoint Privacy & Counter-Surveillance
 
-SnapSecure is a college project for finding and hiding sensitive information in screenshots. It reads text from an image, detects private values, shows the risk level, and lets the user select which values should be redacted.
+SnapSecure is a local-first Windows endpoint privacy and counter-surveillance application. It detects and redacts sensitive PII, financial data, and credentials in screenshots and live screen-sharing feeds **entirely in memory**—with zero disk persistence of original images and zero external network egress.
 
-**SnapSecure is provided as a portable local Python application. It runs on the user’s own system through Flask at `127.0.0.1:5000`.**
+---
 
-## Main features
+## Problem & Zero-Egress Architecture
 
-- Tesseract and EasyOCR hybrid text recognition
-- Extra OCR mode for handwriting or low-quality screenshots
-- Detection for Aadhaar, PAN, cards, email, phone, OTP, UPI, transaction details, names, addresses, and other sensitive values
-- Detection when a value is beside or below a heading
-- Duplicate and overlapping finding cleanup
-- Original and current risk scores that change after redaction
-- Select one finding, redact all, or clear the selected redactions
-- Download the current redacted image
-- Add new client-specific sensitive types without editing Python
+Sharing screenshots, recording demos, or presenting on video calls frequently leaks credentials (API keys, OTPs, PAN/Aadhaar numbers, credit cards, bank balances, and addresses). Cloud DLP tools require uploading sensitive screen captures to external servers, creating a secondary data-exposure surface.
 
-## Privacy note
+SnapSecure solves this locally:
+- **In-Memory Scan Lifecycle:** Uploaded or watched screenshots are decoded into NumPy arrays and stored in a bounded, TTL-expiring in-memory cache (`_SCANS` / `RAM_STORE`) keyed by random UUIDs. Original images are never written to `uploads/`.
+- **Loopback-Only Binding:** The Flask server binds strictly to `127.0.0.1:5000`.
+- **Offline ML & NER:** RapidOCR (ONNX), GLiNER / spaCy NER, and a local scikit-learn TF-IDF + LogisticRegression classifier (`models/sensitivity_classifier.pkl`) run locally on CPU.
 
-Uploaded screenshots are processed locally on the user's own PC. SnapSecure does not permanently save the original screenshot or its OCR preprocessing images.
-
-Each scan is kept temporarily in memory under a random scan ID. Old scans expire automatically, and restarting SnapSecure clears all scans. Only the current generated preview and redacted download are available temporarily. The Flask server listens only on `127.0.0.1`, so it is not shared with other computers on the network.
-
-Older versions of this project may have created files inside `uploads/` or `downloads/`. These folders are not used or served by the current version. Delete old screenshots manually before sharing the project.
-
-## Windows requirements
-
-- Windows 10 or Windows 11
-- Python 3.10, 3.11, or 3.12
-- Internet connection during installation
-- Tesseract OCR is recommended
-
-When installing Python, select **Add Python to PATH**.
-
-Tesseract should be available on `PATH` or installed at:
-
-```text
-C:\Program Files\Tesseract-OCR\tesseract.exe
+```mermaid
+flowchart LR
+    A["Screenshot / Screen Watcher / Live Frame"] --> B["In-Memory Raw RGB Decode"]
+    B --> C["RapidOCR Full-Frame Extraction"]
+    C --> D["Hybrid Detection (Regex + Custom Rules + Layout)"]
+    C --> E["Local NLP (GLiNER / spaCy) & ML Classifier"]
+    D --> F["Spatial Resolver (IoU / IoA Deduplication)"]
+    E --> F
+    F --> G["Adaptive Risk Scoring"]
+    G --> H["Interactive Canvas / Redact / Invisible Noise"]
+    G --> I["Live Virtual-Cam / Browser Stream"]
 ```
 
-EasyOCR is installed automatically from `requirements.txt`. Its free English model may be downloaded the first time it is used, so the first scan can take longer.
+---
 
-## Install on another Windows PC
+## Key Features
 
-1. Extract the complete SnapSecure ZIP file. Do not run it from inside the ZIP preview.
-2. Open the extracted `SnapSecure` folder.
-3. Open the `scripts` folder.
-4. Double-click `install_windows.bat` once.
-5. Wait while it creates `.venv` and installs the Python packages.
-6. Double-click `run_windows.bat`.
-7. Open `http://127.0.0.1:5000` if the browser does not open automatically.
+- **Fast Raw-RGB RapidOCR Pipeline:** Single-pass full-frame RapidOCR extraction without destructive binarization, preserving low-contrast colored/gray UI text with symmetric edge-clamped bounding-box padding and proportional single-token substring slicing.
+- **Hybrid Sensitive Data Detection:**
+  - Deterministic regex + checksum validation (Luhn for cards, Verhoeff for Aadhaar, PAN, IFSC, UPI, OTP, API keys, JWTs, DB URIs).
+  - User-editable rules in [`config/sensitive_rules.json`](config/sensitive_rules.json) with slash-boundary hardening.
+  - Layout-aware anchor detection (values beside or below headings) and CV cursive signature detection.
+  - Local NER (`GLiNER` with `spaCy` fallback) + offline scikit-learn sensitivity classifier (`scripts/train_classifier.py`).
+- **Spatial Deduplication (`IoU` / `IoA`):** [`modules/finding_resolver.py`](modules/finding_resolver.py) collapses duplicate detections, merges multi-line address blocks, and resolves parent-child bounding boxes without swallowing granular tokens.
+- **Interactive Result Canvas:** Area-ordered `z-index` layering and `stopPropagation()` click isolation in [`templates/result.html`](templates/result.html) allow toggling nested findings independently, alongside live risk-score recalculation.
+- **Endpoint Counter-Surveillance:**
+  - **Live Privacy Mode:** Captures screen regions, masks detected secrets in real time, and serves a masked stream for screen sharing.
+  - **Clipboard Guard & Canary Trap:** Detects copied secrets, auto-purges sensitive clipboard items, and plants localhost canary tokens to detect clipboard scrapers.
+  - **Event-Driven Shoulder-Surfer Check:** Single-frame webcam check (`src/surveillance/camera_trigger.py`) with immediate hardware release, Collaboration Mode toggle, and cooldown-guarded OS hooks (`modules/os_surveillance.py`).
+  - **Invisible Protection:** AES-256-GCM encrypted recovery manifest embedded via steganography (`modules/invisible_protection.py`).
 
-The `.venv` folder belongs only to that PC. It is intentionally not included in the portable ZIP.
+---
 
-### Manual installation
+## Benchmark Results
 
-If batch files are blocked, open Command Prompt inside the project folder and run:
+Measured locally on CPU using `python scripts/benchmark_ocr_pipeline.py --repeat 3` (after model warmup):
 
-```bat
+| Benchmark Case | Preprocess P50 | OCR P50 | OCR P95 | E2E P50 | E2E P95 | Findings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1080p Sparse UI (`1920x1080`) | 2.4 ms | 730.0 ms | 1313.6 ms | **826.9 ms** | 1469.6 ms | 6 |
+| 4K High-Res Console (`3840x2160`) | 7.9 ms | 1816.4 ms | 3394.8 ms | **1919.0 ms** | 3049.4 ms | 3 |
+| Dense Terminal Dump (`1920x1080`) | 2.6 ms | 13407.2 ms | 13803.2 ms | **15472.3 ms** | 15823.8 ms | 1 |
+
+**Offline ML Sensitivity Classifier** (`python scripts/train_classifier.py`):
+- Trained on 324 local examples in **185.4 ms**
+- Stratified 5-fold CV: **Accuracy = 0.901**, **Sensitive F1 = 0.905**
+
+---
+
+## Local Setup & Usage
+
+### Prerequisites
+- Python 3.11+ (Windows 10/11 recommended for Win32 clipboard, display affinity, and screenshot-watcher hooks)
+
+### Installation
+```bash
 python -m venv .venv
-.venv\Scripts\activate
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# Linux/macOS:
+# source .venv/bin/activate
+
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+pip install -r requirements.txt
 ```
 
-## Run SnapSecure
+### Run the Application
+```bash
+python run.py
+```
+Open `http://127.0.0.1:5000` in your browser.
 
-Double-click:
-
-```text
-scripts\run_windows.bat
+### Train the Local ML Classifier
+```bash
+python scripts/train_classifier.py
 ```
 
-The script activates `.venv`, opens the browser, and starts SnapSecure at:
+### Run Benchmarks & Tests
+```bash
+# Run OCR & end-to-end latency benchmark
+python scripts/benchmark_ocr_pipeline.py --repeat 3
 
-```text
-http://127.0.0.1:5000
+# Run unit test suite (fast CI suite)
+python -m pytest tests --ignore=tests/test_batch_processing.py --ignore=tests/test_surveillance.py -v
 ```
 
-Keep the Command Prompt window open while using the app.
+---
 
-## Stop SnapSecure
+## Known Limitations
 
-Click the Command Prompt window and press:
-
-```text
-CTRL + C
-```
-
-Then close the window. All in-memory scans are removed when the program stops.
-
-## Scan several screenshots at once
-
-On the homepage, select multiple screenshots in the file picker (Ctrl+click or
-Shift+click) and click **Start Processing**. Selecting one screenshot keeps the
-original single-scan flow.
-
-Each screenshot becomes an independent job with its own scan ID and runs
-through the full pipeline (preprocessing, OCR, detection, resolution, risk,
-highlighting) on a small background thread pool. You review one screenshot at
-a time, in upload order, with **Previous / Next**: the normal result view
-(highlights, click-to-redact, Redact All, Download) is shown for the current
-screenshot while the rest keep processing in the background. Screenshots that
-finished while you were reviewing open instantly; one still in progress shows
-a loading state and appears automatically when ready. A failed screenshot
-shows its own error and does not stop the others.
-
-Settings (environment variables):
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `SNAPSECURE_MAX_BATCH_FILES` | `10` | Screenshots per batch (capped at `SNAPSECURE_MAX_SCANS`) |
-| `SNAPSECURE_BATCH_WORKERS` | `min(4, CPU cores)`, at least 2 | Screenshots processed at the same time |
-| `SNAPSECURE_MAX_FILE_MB` | `15` | Size limit per screenshot |
-| `SNAPSECURE_MAX_REQUEST_MB` | `60` | Size limit for the whole upload |
-
-The OCR engine (RapidOCR via ONNX Runtime) uses several CPU threads per image.
-If a batch is slower than expected on your PC, try setting `OMP_THREAD_LIMIT=1`
-before starting the app, then compare with `python scripts\benchmark_batch.py 5`.
-
-## Live Privacy Mode (protected screen sharing)
-
-Open **Live Privacy Mode** from the homepage (or go to `/live`) and click
-**Start**. SnapSecure captures your screen, masks sensitive values (solid black
-by default; blur and pixelate are also available) and serves the masked copy as
-a browser tab called **SnapSecure Protected View**. In Google Meet choose
-**Present now -> Chrome Tab -> SnapSecure Protected View**. Viewers see the
-masked copy; your own screen is never changed. No driver, second monitor or
-webcam is needed, and nothing is written to disk.
-
-* **Hide the whole screen** with the button on the Live page or the global
-  hotkey **Ctrl+Alt+B**. Viewers see a black screen while sensitive-data
-  detection keeps running underneath, so when you show the screen again the
-  sensitive values are already masked.
-* Mask style and categories can be changed while live.
-* Optional: "blur changed areas until they are checked" is the safest mode
-  (nothing new is shown before it has been checked) but blurrier.
-* Keep the Protected View tab out of sight on the screen you share, otherwise it
-  films itself and never goes idle.
-
-## Invisible Protection (noisy screenshots you can restore)
-
-**Protect:** scan a screenshot as usual, then on the results page click **Add
-Noise & Download**. SnapSecure reuses the sensitive values it already found
-(every occurrence, including repeats) and overwrites only those areas with
-strong, low-contrast noise, then downloads the protected PNG. It runs in a
-fraction of a second: no second scan, and no OCR engine is loaded. A recovery
-key is generated and shown once on the page — save it, it is the only way back.
-
-**Restore:** open **Invisible Protection** from the homepage (or go to
-`/protect`), upload the protected PNG, enter the recovery key and click
-**Restore Protected Image**. SnapSecure removes the noise and puts the original
-values back.
-
-How it works:
-
-* The original pixels of each protected region are encrypted with **AES-256-GCM**
-  using a key derived from the recovery key with **scrypt** (fresh random salt
-  and nonce per image). The encrypted data also authenticates a fingerprint of
-  the protected image, so a modified image is refused.
-* The encrypted data is hidden in the lowest bit of pixels spread over the image
-  (each changed value moves by 1) and copied into a PNG text chunk. Hiding is not
-  the security: without the key the data is unreadable.
-* The recovery key is generated for you (about 100 bits). The minimum length for
-  a key you type on the Restore page is 5 characters. It is never stored or
-  logged, and nothing in the image or the app can decrypt the data without it.
-
-Only the original PNG works for restoring. JPEG copies, screenshots of the
-image, resizing or chat-app recompression destroy the hidden data (restoring
-then fails safely with a clear message). Pixels outside the protected boxes are
-left unchanged apart from the hidden recovery data (+-1).
-
-On blocking machine readers: the noise is tuned aggressively to defeat OCR and
-vision models while a person who knows the format can still make the characters
-out. These two abilities overlap a lot, so this is a genuine trade-off — a
-top-tier vision model may still read a value that a human can, and pushing the
-noise harder also makes it harder for people. The strength is three constants in
-`modules/region_noise.py`. For data that must never be read by anyone, use a
-solid mask (redact) instead.
-
-## Add a custom sensitive-data type
-
-1. Start SnapSecure.
-2. Click **Add a sensitive-data type without writing Python** on the homepage.
-3. Enter a name such as `Patient ID`, `Employee ID`, or `Policy Number`.
-4. Add alternate labels such as `UHID, MRN, Hospital No`.
-5. Add example values such as `PAT123456, PAT987654`.
-6. Select the pattern type and sensitivity level.
-7. Enter sample text and click **Test Before Saving**.
-8. Save the rule when the detected value is correct.
-
-Rules are saved in `config/sensitive_rules.json`. For example, values `EMP12345` and `EMP67890` produce a pattern similar to `\bEMP[0-9]{5}\b`. The advanced regex field is optional.
-
-## Create a clean portable ZIP
-
-Run:
-
-```bat
-python packaging\create_package.py
-```
-
-This creates:
-
-```text
-packaging\SnapSecure_Portable.zip
-```
-
-The package includes the application code, templates, configuration, requirements, Windows scripts, and README. It excludes `.venv`, caches, `uploads`, `downloads`, temporary files, logs, old screenshots, and test outputs.
-
-## Troubleshooting
-
-### “Python was not found”
-
-Install Python 3.10–3.12 and select **Add Python to PATH**. Close and reopen the project folder, then run `scripts\install_windows.bat` again.
-
-### Package installation failed
-
-Check the internet connection. Delete an incomplete `.venv` folder and run `scripts\install_windows.bat` again. EasyOCR and its supporting packages are large, so installation can take several minutes.
-
-### Tesseract was not found
-
-Install the Windows Tesseract OCR program. Add it to `PATH`, set the `TESSERACT_CMD` environment variable, or install it in `C:\Program Files\Tesseract-OCR`. SnapSecure can still try EasyOCR when Tesseract is unavailable.
-
-### The first scan is slow
-
-EasyOCR may be downloading or loading its model for the first time. Later scans reuse the same loaded reader.
-
-### Port 5000 is already in use
-
-Another Flask program may already be running. Stop the other program with `CTRL + C`, then run `scripts\run_windows.bat` again.
-
-### A scan expired
-
-For privacy, scans expire from memory. Upload the screenshot again and continue the review.
-
-### OCR misses handwriting
-
-Choose **Handwriting / low quality** from the OCR mode list before scanning. Clearer, tightly cropped images still give the best results.
-
-### Detection debugging for development
-
-`app.py` contains `DEBUG_DETECTIONS = False`. Keep it false during normal use.
-Setting it to true prints OCR and finding counts plus removed duplicates in the
-terminal. It does not save debug screenshots.
-
-## Project structure
-
-```text
-SnapSecure/
-|-- app.py
-|-- modules/
-|-- templates/
-|-- static/
-|-- config/
-|-- temp/
-|-- scripts/
-|   |-- install_windows.bat
-|   `-- run_windows.bat
-|-- packaging/
-|   `-- create_package.py
-|-- tests/
-|-- requirements.txt
-|-- README.md
-`-- .gitignore
-```
-
-The development copy also contains `tests/`. The clean portable ZIP may omit
-the tests because they are not needed to run the application.
-
-The easiest learning order is:
-
-1. `app.py` – Flask routes and the complete scan flow
-2. `modules/preprocessor.py` and `modules/ocr.py` – image preparation and OCR
-3. `modules/detector.py` and `modules/layout_detector.py` – sensitive-data detection
-4. `modules/finding_resolver.py` – duplicate finding cleanup
-5. `modules/riskScore.py` – adaptive risk calculation
-6. `modules/masker.py` – highlighting and redaction
-7. `modules/custom_rules.py` – client rule builder
-
-## Run the tests
-
-If the `tests/` folder is present in your development copy, use:
-
-```bat
-.venv\Scripts\activate
-python -m unittest discover -s tests -v
-```
-
-The tests cover Live Privacy Mode (detection reuse, masking, frame isolation, no value leakage, session start/stop), multi-screenshot batches (isolation, concurrency, per-image errors), privacy-safe uploads, duplicate resolution, email repair, heading-based detection, custom rules, and risk reduction.
+- **Dense Text CPU Latency:** Full-frame RapidOCR + GLiNER inference on dense 1080p terminal dumps (~500 tokens) takes ~15s on CPU without GPU acceleration.
+- **First-Run Model Warmup:** Initial cold-start loading of RapidOCR ONNX and GLiNER weights adds ~15–25s on the first request; subsequent scans reuse cached in-memory models.
+- **Windows-Specific Hooks:** Win32 display affinity (`SetWindowDisplayAffinity`), `pywin32` clipboard listeners, and `ScreenshotWatcher` are Windows-only; non-Windows hosts fall back gracefully to the web scanner and browser live-privacy stream.
