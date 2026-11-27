@@ -150,7 +150,11 @@ def _configure_tesseract():
 def _prepare_image(image_source):
     """Normalize various image inputs into an uncompressed raw RGB numpy array."""
     if isinstance(image_source, np.ndarray):
-        if len(image_source.shape) == 3 and image_source.shape[2] == 3:
+        if image_source.ndim == 2:
+            return cv2.cvtColor(image_source, cv2.COLOR_GRAY2RGB)
+        if image_source.ndim == 3 and image_source.shape[2] == 4:
+            return cv2.cvtColor(image_source, cv2.COLOR_BGRA2RGB)
+        if image_source.ndim == 3 and image_source.shape[2] == 3:
             # OpenCV loads as BGR by default; RapidOCR expects RGB
             return cv2.cvtColor(image_source, cv2.COLOR_BGR2RGB)
         return image_source
@@ -371,47 +375,47 @@ def _convert_rapidocr_result(raw_result, img_w=10000.0, img_h=10000.0):
         total_len = len(text)
 
         if len(token_matches) <= 1:
-            # Full line protective padding
+            # Full line protective padding (clamped symmetrically to image bounds)
             x_pad = max(0.0, x1 - 6.0)
             y_pad = max(0.0, y1 - 3.0)
-            w_pad = min(img_w - x_pad, w + 12.0)
-            h_pad = min(img_h - y_pad, h + 6.0)
+            x2_pad = min(img_w, x2 + 6.0)
+            y2_pad = min(img_h, y2 + 3.0)
 
             items.append({
                 "text": text,
                 "bbox": [
                     [x_pad, y_pad],
-                    [x_pad + w_pad, y_pad],
-                    [x_pad + w_pad, y_pad + h_pad],
-                    [x_pad, y_pad + h_pad],
+                    [x2_pad, y_pad],
+                    [x2_pad, y2_pad],
+                    [x_pad, y2_pad],
                 ],
                 "confidence": confidence,
                 "engine": "rapidocr",
             })
         else:
             # Character-slice offset interpolation for granular substring boundaries
+            raw_bounds = []
             for match in token_matches:
-                tok_text = match.group()
-                start_char = match.start()
-                end_char = match.end()
+                tok_x1 = x1 + (w * (match.start() / max(1, total_len)))
+                tok_x2 = x1 + (w * (match.end() / max(1, total_len)))
+                raw_bounds.append((match.group(), tok_x1, tok_x2))
 
-                tok_x1 = x1 + (w * (start_char / max(1, total_len)))
-                tok_x2 = x1 + (w * (end_char / max(1, total_len)))
-                tok_w = max(1.0, tok_x2 - tok_x1)
+            for idx, (tok_text, tok_x1, tok_x2) in enumerate(raw_bounds):
+                left_pad = 6.0 if idx == 0 else min(6.0, max(0.0, (tok_x1 - raw_bounds[idx - 1][2]) * 0.45))
+                right_pad = 6.0 if idx == len(raw_bounds) - 1 else min(6.0, max(0.0, (raw_bounds[idx + 1][1] - tok_x2) * 0.45))
 
-                # Protective boundary padding per token
-                tx_pad = max(0.0, tok_x1 - 6.0)
+                tx_pad = max(0.0, tok_x1 - left_pad)
                 ty_pad = max(0.0, y1 - 3.0)
-                tw_pad = min(img_w - tx_pad, tok_w + 12.0)
-                th_pad = min(img_h - ty_pad, h + 6.0)
+                tx2_pad = min(img_w, max(tx_pad + 1.0, tok_x2 + right_pad))
+                ty2_pad = min(img_h, max(ty_pad + 1.0, y2 + 3.0))
 
                 items.append({
                     "text": tok_text,
                     "bbox": [
                         [tx_pad, ty_pad],
-                        [tx_pad + tw_pad, ty_pad],
-                        [tx_pad + tw_pad, ty_pad + th_pad],
-                        [tx_pad, ty_pad + th_pad],
+                        [tx2_pad, ty_pad],
+                        [tx2_pad, ty2_pad],
+                        [tx_pad, ty2_pad],
                     ],
                     "confidence": confidence,
                     "engine": "rapidocr",

@@ -55,11 +55,32 @@ def _group_by_line(extracted):
     return grouped
 
 
+def _slice_single_token_bbox(token, raw_value):
+    """Proportionally slice horizontal bounds when raw_value is a strict substring of token['text']."""
+    token_text = token.get("text", "")
+    val = (raw_value or "").strip()
+    box = _bbox_coords(token["bbox"])
+    if not token_text or not val or len(val) >= len(token_text):
+        return box
+    pos = token_text.lower().find(val.lower())
+    if pos < 0:
+        return box
+    x1, y1, x2, y2 = box
+    width = max(1, x2 - x1)
+    total = len(token_text)
+    sub_x1 = int(round(x1 + width * (pos / total)))
+    sub_x2 = int(round(x1 + width * ((pos + len(val)) / total)))
+    if sub_x2 <= sub_x1:
+        return box
+    return (sub_x1, y1, sub_x2, y2)
+
+
 def _best_region_for_finding(extracted, finding):
     if finding.get("bbox"):
         return _bbox_coords(finding["bbox"])
 
-    normalized_value = _normalize_value(finding.get("value"), finding.get("type"))
+    raw_value = finding.get("value")
+    normalized_value = _normalize_value(raw_value, finding.get("type"))
     if not normalized_value:
         return None
     candidates = []
@@ -71,11 +92,16 @@ def _best_region_for_finding(extracted, finding):
                 normalized_span = _normalize_value(span_text, finding.get("type"))
                 if normalized_value not in normalized_span:
                     continue
+                bbox = (
+                    _slice_single_token_bbox(span_items[0], raw_value)
+                    if len(span_items) == 1
+                    else _combine_bbox(span_items)
+                )
                 candidates.append(
                     (
                         max(0, len(normalized_span) - len(normalized_value)),
                         len(span_items),
-                        _combine_bbox(span_items),
+                        bbox,
                     )
                 )
     return min(candidates, key=lambda candidate: (candidate[0], candidate[1]))[2] if candidates else None

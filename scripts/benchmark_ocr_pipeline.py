@@ -1,17 +1,16 @@
-"""Comprehensive benchmark for the RapidOCR 3-Tier Compute Gate pipeline.
+"""Benchmark for SnapSecure's raw-RGB RapidOCR and end-to-end detection pipeline.
 
-Measures:
-1. Tier 2 Morphological Patch Extraction latency.
-2. Tier 3 Cropped Patch RapidOCR inference latency.
-3. High-Density Full-Scan Fallback latency.
-4. End-to-End pipeline execution latency.
+Measures per-stage and P50 / P95 latencies across repeated runs:
+1. Image preprocessing (in-memory raw RGB preservation).
+2. RapidOCR full-frame extraction.
+3. End-to-End pipeline (Preprocess -> OCR -> Detection -> Resolution -> Risk Scoring).
 
 Usage:
-    python scripts/benchmark_ocr_pipeline.py [image_path_1] [image_path_2] ...
-    If no paths provided, runs automated synthetic 1080p, 4K, and dense terminal benchmarks.
+    python scripts/benchmark_ocr_pipeline.py [--repeat 3] [image_path_1] [image_path_2] ...
+    If no paths are provided, runs synthetic 1080p, 4K, and dense terminal benchmarks.
 """
 
-import os
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -22,8 +21,14 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import analyze_image
-from modules.ocr import extract_text_from_image, scan_with_patch_optimization
-from modules.preprocessor import decode_image, extract_text_regions
+from modules.ocr import extract_text_from_image
+from modules.preprocessor import decode_image, preprocess_image
+
+
+def _percentile(values, pct):
+    if not values:
+        return 0.0
+    return float(np.percentile(values, pct))
 
 
 def generate_benchmark_images():
@@ -43,76 +48,73 @@ def generate_benchmark_images():
     cv2.putText(img_4k, "Access Key: AKIAIOSFODNN7EXAMPLE", (150, 650), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (20, 20, 20), 3)
     cv2.putText(img_4k, "Secret Key: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", (150, 900), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (20, 20, 20), 3)
 
-    # 3. Dense Terminal / IDE Code Dump (>65% coverage fallback)
+    # 3. Dense Terminal / IDE Code Dump
     img_dense = np.full((1080, 1920, 3), 20, dtype=np.uint8)
     for y in range(40, 1050, 22):
         cv2.putText(img_dense, "const config = { auth: 'bearer_token_xyz987', env: 'production', port: 8080 };", (30, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1)
         cv2.putText(img_dense, "export AWS_SESSION_TOKEN=AQoDYXdzEJr1...EXAMPLE_TOKEN_STRING_1234567890;", (980, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1)
 
     return [
-        ("1080p Sparse UI Screenshot (1920x1080)", img_1080p),
+        ("1080p Sparse UI (1920x1080)", img_1080p),
         ("4K High-Res Console (3840x2160)", img_4k),
-        ("High-Density Terminal Dump (>65% Density)", img_dense),
+        ("Dense Terminal Dump (1920x1080)", img_dense),
     ]
 
 
-def benchmark_single_image(name, image):
-    print(f"\n{'='*70}")
-    print(f" Benchmark Case: {name}")
+def benchmark_single_image(name, image, repeat=3):
+    print(f"\n{'='*76}")
+    print(f" Benchmark Case: {name} (repeats={repeat})")
     print(f" Resolution: {image.shape[1]}x{image.shape[0]} | Channels: {image.shape[2]}")
-    print(f"{'='*70}")
+    print(f"{'='*76}")
 
-    # 1. Tier 2: Morphological Region Extraction Latency
-    t0 = time.perf_counter()
-    regions, fallback = extract_text_regions(image)
-    t_morph = (time.perf_counter() - t0) * 1000.0
+    prep_times, ocr_times, e2e_times = [], [], []
+    last_tokens = 0
+    last_findings = []
+    last_risk = {}
 
-    print(f" [Tier 2] Morphological Extractor: {t_morph:.2f} ms")
-    print(f"          Candidate Patches Detected: {len(regions)}")
-    print(f"          Full-Scan Fallback Triggered: {fallback}")
+    for _ in range(max(1, repeat)):
+        t0 = time.perf_counter()
+        _variants = preprocess_image(image)
+        prep_times.append((time.perf_counter() - t0) * 1000.0)
 
-    # 2. Tier 3 / Fallback: Patch-Optimized RapidOCR Latency
-    t0 = time.perf_counter()
-    extracted, ocr_status = scan_with_patch_optimization(image, return_status=True)
-    t_ocr = (time.perf_counter() - t0) * 1000.0
+        t0 = time.perf_counter()
+        extracted, _status = extract_text_from_image(image, return_status=True)
+        ocr_times.append((time.perf_counter() - t0) * 1000.0)
+        last_tokens = len(extracted)
 
-    print(f" [Tier 3] RapidOCR Execution: {t_ocr:.2f} ms")
-    print(f"          Mode: {ocr_status.get('mode')}")
-    print(f"          Tokens Extracted: {len(extracted)}")
+        t0 = time.perf_counter()
+        _ext, findings, risk, _ctx = analyze_image(image)
+        e2e_times.append((time.perf_counter() - t0) * 1000.0)
+        last_findings = findings
+        last_risk = risk
 
-    # 3. Full Raw Frame Direct Baseline (for comparison)
-    t0 = time.perf_counter()
-    raw_extracted, raw_status = extract_text_from_image(image, return_status=True)
-    t_raw = (time.perf_counter() - t0) * 1000.0
-    print(f" [Baseline] Direct Full-Frame Raw OCR: {t_raw:.2f} ms ({len(raw_extracted)} tokens)")
+    prep_p50 = _percentile(prep_times, 50)
+    ocr_p50, ocr_p95 = _percentile(ocr_times, 50), _percentile(ocr_times, 95)
+    e2e_p50, e2e_p95 = _percentile(e2e_times, 50), _percentile(e2e_times, 95)
 
-    # 4. End-to-End Pipeline (Ingestion -> Patch OCR -> Detector -> Resolver -> Risk Scoring)
-    t0 = time.perf_counter()
-    _ext, findings, risk, _ctx = analyze_image(image)
-    t_e2e = (time.perf_counter() - t0) * 1000.0
-
-    print(f" [End-to-End Pipeline]: {t_e2e:.2f} ms")
-    print(f"          Sensitive Findings: {len(findings)}")
-    print(f"          Risk Assessment: {risk.get('risk_level')} (Score: {risk.get('original_score')})")
-
-    is_sub_second = t_e2e < 1000.0
-    status_str = "PASSED (<1.0s)" if is_sub_second else "WARNING (>1.0s on cold/heavy pass)"
-    print(f" Performance Gate: {status_str}")
+    print(f" [Preprocess] P50: {prep_p50:.2f} ms")
+    print(f" [RapidOCR]   P50: {ocr_p50:.2f} ms | P95: {ocr_p95:.2f} ms ({last_tokens} tokens)")
+    print(f" [End-to-End] P50: {e2e_p50:.2f} ms | P95: {e2e_p95:.2f} ms")
+    print(f"              Findings: {len(last_findings)} | Risk: {last_risk.get('risk_level')} ({last_risk.get('original_score')})")
 
     return {
         "name": name,
-        "morph_ms": t_morph,
-        "ocr_ms": t_ocr,
-        "raw_ocr_ms": t_raw,
-        "e2e_ms": t_e2e,
-        "findings": len(findings),
-        "patches": len(regions),
-        "fallback": fallback,
+        "prep_p50_ms": prep_p50,
+        "ocr_p50_ms": ocr_p50,
+        "ocr_p95_ms": ocr_p95,
+        "e2e_p50_ms": e2e_p50,
+        "e2e_p95_ms": e2e_p95,
+        "tokens": last_tokens,
+        "findings": len(last_findings),
     }
 
 
-def main(paths=None):
-    # Warm up ONNX model weights and Spacy once
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Benchmark SnapSecure OCR and detection pipeline.")
+    parser.add_argument("paths", nargs="*", help="Optional image file paths to benchmark.")
+    parser.add_argument("--repeat", type=int, default=3, help="Iterations per image for P50/P95 (default: 3).")
+    args = parser.parse_args(argv)
+
     print("\n--- Warming up RapidOCR ONNX models and NLP components ---")
     dummy = np.full((100, 300, 3), 255, dtype=np.uint8)
     cv2.putText(dummy, "WARMUP", (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
@@ -120,27 +122,26 @@ def main(paths=None):
     print("--- Warmup complete ---\n")
 
     results = []
-    if paths:
-        for path in paths:
+    if args.paths:
+        for path in args.paths:
             img = decode_image(Path(path).read_bytes())
-            res = benchmark_single_image(Path(path).name, img)
-            results.append(res)
+            results.append(benchmark_single_image(Path(path).name, img, repeat=args.repeat))
     else:
-        test_cases = generate_benchmark_images()
-        for name, img in test_cases:
-            res = benchmark_single_image(name, img)
-            results.append(res)
+        for name, img in generate_benchmark_images():
+            results.append(benchmark_single_image(name, img, repeat=args.repeat))
 
-    print(f"\n\n{'='*70}")
-    print("                     BENCHMARK SUMMARY REPORT")
-    print(f"{'='*70}")
-    print(f"{'Benchmark Case':<42} | {'Morph':<8} | {'OCR':<8} | {'E2E':<8} | {'Status'}")
-    print(f"{'-'*70}")
+    print(f"\n\n{'='*88}")
+    print("                             BENCHMARK SUMMARY REPORT (ms)")
+    print(f"{'='*88}")
+    print(f"{'Benchmark Case':<34} | {'Prep P50':>8} | {'OCR P50':>8} | {'OCR P95':>8} | {'E2E P50':>8} | {'E2E P95':>8} | {'Hits':>4}")
+    print(f"{'-'*88}")
     for r in results:
-        status = "PASSED" if r["e2e_ms"] < 1000.0 else "SLOW"
-        print(f"{r['name']:<42} | {r['morph_ms']:>6.1f}ms | {r['ocr_ms']:>6.1f}ms | {r['e2e_ms']:>6.1f}ms | {status}")
-    print(f"{'='*70}\n")
+        print(
+            f"{r['name']:<34} | {r['prep_p50_ms']:>6.1f}ms | {r['ocr_p50_ms']:>6.1f}ms | "
+            f"{r['ocr_p95_ms']:>6.1f}ms | {r['e2e_p50_ms']:>6.1f}ms | {r['e2e_p95_ms']:>6.1f}ms | {r['findings']:>4}"
+        )
+    print(f"{'='*88}\n")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()
