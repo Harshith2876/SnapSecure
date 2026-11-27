@@ -13,18 +13,8 @@ SnapSecure solves this locally:
 - **Loopback-Only Binding:** The Flask server binds strictly to `127.0.0.1:5000`.
 - **Offline ML & NER:** RapidOCR (ONNX), GLiNER / spaCy NER, and a local scikit-learn TF-IDF + LogisticRegression classifier (`models/sensitivity_classifier.pkl`) run locally on CPU.
 
-```mermaid
-flowchart LR
-    A["Screenshot / Screen Watcher / Live Frame"] --> B["In-Memory Raw RGB Decode"]
-    B --> C["RapidOCR Full-Frame Extraction"]
-    C --> D["Hybrid Detection (Regex + Custom Rules + Layout)"]
-    C --> E["Local NLP (GLiNER / spaCy) & ML Classifier"]
-    D --> F["Spatial Resolver (IoU / IoA Deduplication)"]
-    E --> F
-    F --> G["Adaptive Risk Scoring"]
-    G --> H["Interactive Canvas / Redact / Invisible Noise"]
-    G --> I["Live Virtual-Cam / Browser Stream"]
-```
+
+![Architecture](assets/architecture.png)
 
 ---
 
@@ -33,7 +23,7 @@ flowchart LR
 - **Fast Raw-RGB RapidOCR Pipeline:** Single-pass full-frame RapidOCR extraction without destructive binarization, preserving low-contrast colored/gray UI text with symmetric edge-clamped bounding-box padding and proportional single-token substring slicing.
 - **Hybrid Sensitive Data Detection:**
   - Deterministic regex + checksum validation (Luhn for cards, Verhoeff for Aadhaar, PAN, IFSC, UPI, OTP, API keys, JWTs, DB URIs).
-  - User-editable rules in [`config/sensitive_rules.json`](config/sensitive_rules.json) with slash-boundary hardening.
+  - **User-frindly Customization** in [`config/sensitive_rules.json`](config/sensitive_rules.json) create new rules in the system to identify new information as sensitive by providing a label and a few sample formats (configure Roll-no as sensitive by giving a few examples of how roll looks).
   - Layout-aware anchor detection (values beside or below headings) and CV cursive signature detection.
   - Local NER (`GLiNER` with `spaCy` fallback) + offline scikit-learn sensitivity classifier (`scripts/train_classifier.py`).
 - **Spatial Deduplication (`IoU` / `IoA`):** [`modules/finding_resolver.py`](modules/finding_resolver.py) collapses duplicate detections, merges multi-line address blocks, and resolves parent-child bounding boxes without swallowing granular tokens.
