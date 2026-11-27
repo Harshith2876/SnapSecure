@@ -1,5 +1,10 @@
+import os
+import pickle
 import re
 from functools import lru_cache
+from pathlib import Path
+
+DEFAULT_MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "sensitivity_classifier.pkl"
 
 
 TRAINING_EXAMPLES = [
@@ -485,8 +490,8 @@ SENSITIVE_KEYWORDS = {
 }
 
 
-@lru_cache(maxsize=1)
-def _train_classifier():
+def train_classifier_model(examples=None):
+    """Train the local TF-IDF + LogisticRegression sensitivity classifier offline."""
     try:
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.linear_model import LogisticRegression
@@ -494,16 +499,47 @@ def _train_classifier():
     except ImportError:
         return None
 
-    texts = [item[0] for item in TRAINING_EXAMPLES]
-    labels = [item[1] for item in TRAINING_EXAMPLES]
+    dataset = examples if examples is not None else TRAINING_EXAMPLES
+    texts = [item[0] for item in dataset]
+    labels = [item[1] for item in dataset]
     model = Pipeline(
         [
             ("tfidf", TfidfVectorizer(ngram_range=(1, 2), lowercase=True)),
-            ("classifier", LogisticRegression(max_iter=1000)),
+            ("classifier", LogisticRegression(max_iter=1000, random_state=42)),
         ]
     )
     model.fit(texts, labels)
     return model
+
+
+def save_classifier(model, model_path=DEFAULT_MODEL_PATH):
+    """Persist a trained scikit-learn sensitivity classifier to disk."""
+    path = Path(model_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as fh:
+        pickle.dump(model, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    return path
+
+
+def load_classifier(model_path=DEFAULT_MODEL_PATH):
+    """Load a persisted classifier artifact from disk, returning None if unavailable."""
+    path = Path(model_path)
+    if not path.is_file():
+        return None
+    try:
+        with open(path, "rb") as fh:
+            return pickle.load(fh)
+    except Exception:
+        return None
+
+
+@lru_cache(maxsize=1)
+def _train_classifier():
+    """Load pre-trained local classifier artifact if present, else train in-memory offline."""
+    loaded = load_classifier(DEFAULT_MODEL_PATH)
+    if loaded is not None:
+        return loaded
+    return train_classifier_model()
 
 
 def _keyword_score(text):

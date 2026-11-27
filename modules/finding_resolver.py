@@ -142,6 +142,18 @@ def _calculate_spatial_metrics(bbox_a, bbox_b):
     return iou, ioa_a, ioa_b, area_a, area_b
 
 
+def calculate_iou(bbox_a, bbox_b):
+    """Return Intersection-over-Union (IoU) in [0.0, 1.0] for two bounding boxes."""
+    iou, _, _, _, _ = _calculate_spatial_metrics(bbox_a, bbox_b)
+    return iou
+
+
+def calculate_ioa(inner_bbox, outer_bbox):
+    """Return Intersection-over-Area (IoA) of inner_bbox contained inside outer_bbox."""
+    _, ioa_inner, _, _, _ = _calculate_spatial_metrics(inner_bbox, outer_bbox)
+    return ioa_inner
+
+
 def _overlap(first, second):
     iou, ioa_a, ioa_b, _, _ = _calculate_spatial_metrics(first, second)
     return iou, max(ioa_a, ioa_b)
@@ -523,6 +535,9 @@ def _suppress_macro_containment(findings):
 
             # If B is inside A (IoA_B >= 0.75) and A is larger
             if ioa_b >= 0.75 and area_a >= 1.30 * area_b:
+                if a["type"] == b["type"] and a["type"] in {"NLP Person Name", "ADDRESS", "NLP Organization"}:
+                    suppressed_indices.add(j)
+                    continue
                 if a["type"] == "ADDRESS":
                     if b["type"] in {"Transaction Amount", "Available Balance", "Date of Birth", "NLP Date", "NLP Person Name"}:
                         suppressed_indices.add(j)
@@ -539,6 +554,9 @@ def _suppress_macro_containment(findings):
 
             # Symmetrically if A is inside B (IoA_A >= 0.75) and B is larger
             elif ioa_a >= 0.75 and area_b >= 1.30 * area_a:
+                if a["type"] == b["type"] and b["type"] in {"NLP Person Name", "ADDRESS", "NLP Organization"}:
+                    suppressed_indices.add(i)
+                    break
                 if b["type"] == "ADDRESS":
                     if a["type"] in {"Transaction Amount", "Available Balance", "Date of Birth", "NLP Date", "NLP Person Name"}:
                         suppressed_indices.add(i)
