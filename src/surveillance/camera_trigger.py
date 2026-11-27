@@ -150,6 +150,10 @@ def capture_single_camera_frame(camera_index: int = 0) -> Optional[np.ndarray]:
         backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
         cap = cv2.VideoCapture(camera_index, backend)
         if not cap.isOpened():
+            try:
+                cap.release()
+            except Exception:
+                pass
             cap = cv2.VideoCapture(camera_index)
 
         if not cap.isOpened():

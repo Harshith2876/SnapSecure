@@ -808,7 +808,7 @@
                                 {% set box_w = [1, x2 - x1]|max %}
                                 {% set box_h = [1, y2 - y1]|max %}
                                 {% set box_area = box_w * box_h %}
-                                {% set z_idx = [1, 1000 - ((box_area // 100)|int)]|max %}
+                                {% set z_idx = [1, 10000 - ((box_area // 20)|int)]|max %}
                                 <div class="finding-overlay{% if is_selected %} redacted{% endif %}"
                                      data-finding-index="{{ region['index'] }}"
                                      data-x1="{{ x1 }}"
@@ -940,7 +940,7 @@
                 const w = Math.max(1, x2 - x1);
                 const h = Math.max(1, y2 - y1);
                 const area = w * h;
-                el.style.zIndex = 1000 - Math.min(999, Math.floor(area / 100));
+                el.style.zIndex = Math.max(1, 10000 - Math.min(9999, Math.floor(area / 20)));
 
                 el.addEventListener('click', (e) => {
                     e.stopPropagation();
@@ -968,6 +968,7 @@
 
             if (imageStage) {
                 imageStage.addEventListener('click', (e) => {
+                    if (e.target.closest('.finding-overlay')) return;
                     if (!previewImg || !regions || regions.length === 0) return;
                     const rect = previewImg.getBoundingClientRect();
                     
